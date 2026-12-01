@@ -178,6 +178,13 @@ def test_retraced_fori_body_reuses_exact_decision(monkeypatch):
     assert longer == longer_expected
     assert longer.signature == replace(expected.signature, trip_count=513)
 
+    # Revisiting a prior trip with a new horizon still has its own forecast.
+    return_context = {**context, "closed_jaxpr": retraced, "R": 7500}
+    return_expected = cost_aware_engine().decide(**return_context)
+    with monkeypatch.context() as patch:
+        patch.setattr(CostAwareForiPredictor, "predict_for_risk", forbidden)
+        assert engine.decide(**return_context) == return_expected
+
 
 def test_row_to_array_matches_frame_to_matrix_and_series_inputs():
     model = CostAwareForiPredictor.load()

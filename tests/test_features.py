@@ -9,6 +9,7 @@ import pytest
 from jax import lax
 
 from benchmarks.workloads import build_workload
+from jax_unroll import features as feature_module
 from jax_unroll.features import (
     FEATURE_COLUMNS,
     FeatureExtractionError,
@@ -28,6 +29,31 @@ def test_feature_columns_match_feature_dict():
     assert tuple(features) == FEATURE_COLUMNS
     assert len(set(FEATURE_COLUMNS)) == len(FEATURE_COLUMNS)
     json.dumps(features, default=str)
+
+
+def test_reused_body_analysis_preserves_layout_and_context(monkeypatch):
+    analyze = feature_module._static_loop_features
+    kinds = []
+
+    def count(loop):
+        kinds.append(loop.loop_kind)
+        return analyze(loop)
+
+    monkeypatch.setattr(feature_module, "_static_loop_features", count)
+    closed = jax.make_jaxpr(lambda x: lax.fori_loop(0, 17, lambda i, v: v + i, x))(np.float32(0))
+    options = {"closed_jaxpr": closed, "loop_kind": "fori_loop"}
+    first = extract_features(**options, trip_count=17, factor=1, device="first", R=10)
+    body_hash = first["body_hash"]
+    first["body_hash"] = "modified"
+    second = extract_features(**options, trip_count=17, factor=4, device="second", B=12)
+    scan = extract_features(closed_jaxpr=closed, loop_kind="scan", trip_count=17, factor=4)
+
+    assert kinds == ["fori_loop", "scan"]
+    assert second["body_hash"] == scan["body_hash"] == body_hash
+    assert second["unrolled_equations"] == 4 * first["num_equations"]
+    assert second["remainder"] == 1 and second["R"] is None and second["B"] == 12
+    assert second["device"] == "second" and first["device"] == "first"
+    assert scan["carry_bytes"] > second["carry_bytes"]
 
 
 def test_scalar_recurrence_known_features():

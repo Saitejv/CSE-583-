@@ -45,6 +45,23 @@ def test_dynamic_and_empty_loops_use_native():
     assert auto_fori_loop(4, 2, lambda i, x: x + i, 7, force_factor=8) == 7
 
 
+def test_engine_runs_native_loop_once_when_jit_is_disabled():
+    def load_model():
+        pytest.fail("the compiled cost model is unused with jit disabled")
+
+    engine = DecisionEngine(model_loader=load_model)
+    calls = []
+
+    def body(i, carry):
+        calls.append(i)
+        return carry + i
+
+    with jax.disable_jit():
+        assert auto_fori_loop(0, 16, body, 0, engine=engine, R=5000) == 120
+
+    assert calls == list(range(16))
+
+
 def test_static_reverse_mode_and_closure_over_jit_input():
     @jax.jit
     def run(values):

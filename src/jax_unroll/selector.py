@@ -7,7 +7,7 @@ import math
 import os
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from threading import RLock
@@ -478,7 +478,7 @@ class _TraceForecast:
     model: CostModel
     namespace: tuple[str, int, str]
     features: Mapping[str, Any]
-    predictions: Mapping[int, LogCosts] | None
+    by_trip: dict[int, Mapping[int, LogCosts] | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -486,6 +486,10 @@ class _TraceAnalysis:
     layout: tuple[str, str, int, int, int]
     signature: LoopSignature
     forecast: _TraceForecast | None = None
+
+
+# A shared loop body may be staged at several neighboring sequence lengths.
+_FORECASTS_PER_BODY = 8
 
 
 class DecisionEngine:
@@ -599,54 +603,54 @@ class DecisionEngine:
         with self._trace_lock:
             previous = self._trace_analyses.get(loop.jaxpr)
         same_layout = previous is not None and previous.layout == layout
-        traced = previous if same_layout and previous.signature.trip_count == trip_count else None
-        if traced is not None:
-            key = CacheKey(traced.signature, B, R, throughput_only)
+        forecast = previous.forecast if same_layout else None
+        if same_layout:
+            signature = previous.signature
+            if signature.trip_count != trip_count:
+                signature = replace(signature, trip_count=int(trip_count))
+            key = CacheKey(signature, B, R, throughput_only)
             cached = self.cache.get(namespace, key)
             if cached is not None:
-                return Decision(cached, traced.signature, cache_hit=True)
-            forecast = traced.forecast
-            if (
-                forecast is not None and forecast.model is model and forecast.namespace == namespace
-                and (risk_predict is not None or (payoff is None and forecast.predictions is not None))
-            ):
-                try:
-                    if payoff is None:
-                        factor = select_factor(forecast.predictions, B=B, R=R, throughput_only=throughput_only)
-                    else:
-                        factor = payoff.choose(forecast.predictions, B=B, R=R)
-                except (ArithmeticError, ValueError, TypeError, KeyError):
-                    return Decision(1, traced.signature, fallback_reason="prediction_failed")
-                self.cache.put(namespace, key, factor)
-                return Decision(factor, traced.signature)
+                return Decision(cached, signature, cache_hit=True)
+            if forecast is not None and forecast.model is model and forecast.namespace == namespace:
+                with self._trace_lock:
+                    has_prediction = trip_count in forecast.by_trip
+                    predictions = forecast.by_trip.get(trip_count)
+                if has_prediction and (risk_predict is not None or (payoff is None and predictions is not None)):
+                    try:
+                        if payoff is None:
+                            factor = select_factor(predictions, B=B, R=R, throughput_only=throughput_only)
+                        else:
+                            factor = payoff.choose(predictions, B=B, R=R)
+                    except (ArithmeticError, ValueError, TypeError, KeyError):
+                        return Decision(1, signature, fallback_reason="prediction_failed")
+                    self.cache.put(namespace, key, factor)
+                    return Decision(factor, signature)
 
-        previous_forecast = previous.forecast if previous is not None else None
         reuse_features = (
-            same_layout and previous_forecast is not None and previous_forecast.model is model
-            and previous_forecast.namespace[:2] == namespace[:2]
+            forecast is not None and forecast.model is model
+            and forecast.namespace[:2] == namespace[:2]
         )
         if reuse_features:
             # A new trip count changes the count-derived columns for this body.
-            features = dict(previous_forecast.features)
+            features = dict(forecast.features)
             features.update(_loop_count_features(trip_count, 1))
             features["extraction_ms"] = (time.perf_counter() - started) * 1e3
         else:
             try:
                 features = _extract_loop_features(
                     loop, trip_count=trip_count, factor=1, backend=backend, started=started,
-                    body_hash=previous.signature.body_hash if previous is not None else None,
                 )
             except Exception:
                 return Decision(1, fallback_reason="feature_extraction_failed")
 
-        signature = LoopSignature.from_features(features)
-        if traced is None:
+        if not same_layout:
+            signature = LoopSignature.from_features(features)
             # JAX can reuse a body across outer traces. Never keep that body alive here.
             with self._trace_lock:
                 current = self._trace_analyses.get(loop.jaxpr)
-                if current is None or current.layout != layout or current.signature.trip_count != trip_count:
+                if current is None or current.layout != layout:
                     self._trace_analyses[loop.jaxpr] = _TraceAnalysis(layout, signature)
-        if traced is None or traced.signature != signature:
             key = CacheKey(signature, B, R, throughput_only)
             cached = self.cache.get(namespace, key)
             if cached is not None:
@@ -676,8 +680,17 @@ class DecisionEngine:
         except (ArithmeticError, ValueError, TypeError, KeyError):
             return Decision(1, signature, fallback_reason="prediction_failed")
         if (risk_predict is not None or payoff is None) and getattr(model, "_cache_trace_predictions", False):
-            forecast = _TraceForecast(model, namespace, features, predictions)
             with self._trace_lock:
-                self._trace_analyses[loop.jaxpr] = _TraceAnalysis(layout, signature, forecast)
+                current = self._trace_analyses.get(loop.jaxpr)
+                if current is not None and current.layout == layout:
+                    forecast = current.forecast
+                    if forecast is None or forecast.namespace != namespace or forecast.model is not model:
+                        forecast = _TraceForecast(model, namespace, features)
+                        self._trace_analyses[loop.jaxpr] = replace(current, forecast=forecast)
+                    by_trip = forecast.by_trip
+                    if trip_count not in by_trip and len(by_trip) == _FORECASTS_PER_BODY:
+                        del by_trip[next(iter(by_trip))]
+                    if predictions is not None or trip_count not in by_trip:
+                        by_trip[trip_count] = predictions
         self.cache.put(namespace, key, factor)
         return Decision(factor, signature)

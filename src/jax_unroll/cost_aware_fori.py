@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from jax_unroll.features import LoopBody, _as_jaxpr, _aval_bytes, _aval_elements
+from jax_unroll.features import LoopBody, _as_jaxpr, _aval_bytes, _aval_elements, _cached_loop_features
 from jax_unroll.model import RiskLogCosts
 from jax_unroll.schema import FACTORS, FEATURE_VERSION
 from jax_unroll.selector import DecisionEngine, RiskAwarePolicy
@@ -100,6 +100,10 @@ _FOREST_NAMES: tuple[str, ...] = (
 
 def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
     """Extract compiler-grounded structural, indexing, and XLA cost features from a loop body."""
+    return _cached_loop_features(loop, _rich_fori_features).copy()
+
+
+def _rich_fori_features(loop: LoopBody) -> dict[str, Any]:
     base_struct = structure_features(loop)
     base_idx = index_features(loop)
     jaxpr = loop.jaxpr

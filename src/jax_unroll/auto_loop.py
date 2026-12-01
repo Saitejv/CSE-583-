@@ -90,7 +90,8 @@ def auto_fori_loop(
     requires predictions. An engine with HorizonPolicy can bypass selection
     below a known call-count crossover and use a calibrated matrix decision.
     Under an enclosing jit, selection happens on trace and the executable is
-    reused by JAX on cache hits.
+    reused by JAX on cache hits. When JAX disables jit, the built-in engine
+    runs the native loop without selecting a compiled unroll factor.
     """
     if disable or (force_factor is None and engine is None):
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=None if disable else unroll)
@@ -99,11 +100,14 @@ def auto_fori_loop(
             raise ValueError("specify only one of force_factor and unroll")
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=unroll)
 
-    try:
-        start = concrete_or_error(int, lower, "static fori_loop lower bound")
-        stop = concrete_or_error(int, upper, "static fori_loop upper bound")
-    except (TypeError, errors.InconclusiveDimensionOperation):
-        return lax.fori_loop(lower, upper, body_fun, init_val)
+    if type(lower) is int and type(upper) is int:
+        start, stop = lower, upper
+    else:
+        try:
+            start = concrete_or_error(int, lower, "static fori_loop lower bound")
+            stop = concrete_or_error(int, upper, "static fori_loop upper bound")
+        except (TypeError, errors.InconclusiveDimensionOperation):
+            return lax.fori_loop(lower, upper, body_fun, init_val)
     if stop <= start:
         return lax.fori_loop(lower, upper, body_fun, init_val)
 
@@ -119,7 +123,10 @@ def auto_fori_loop(
     inner = getattr(engine, "engine", engine)
     hints = {"fori_carry": init_val} if isinstance(getattr(inner, "payoff", None), (HorizonPolicy, RiskAwarePolicy)) else {}
     if isinstance(inner, DecisionEngine):
-        if inner.can_bypass(R=R, B=B, throughput_only=throughput_only, fori_carry=init_val):
+        bypass = inner.can_bypass(R=R, B=B, throughput_only=throughput_only, fori_carry=init_val)
+        if type(engine) is DecisionEngine and jax.config.jax_disable_jit:
+            return lax.fori_loop(lower, upper, body_fun, init_val)
+        if bypass:
             factor = engine.decide(
                 rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
                 B=B, R=R, throughput_only=throughput_only, **hints,

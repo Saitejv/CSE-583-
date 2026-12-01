@@ -21,7 +21,9 @@ import hashlib
 import math
 import time
 from dataclasses import dataclass
+from threading import RLock
 from typing import Any, Callable, Mapping, Sequence
+from weakref import WeakKeyDictionary
 
 import jax
 import numpy as np
@@ -149,6 +151,30 @@ class LoopBody:
     num_xs: int
     unroll: int | None
     source: str
+
+
+_FeatureAnalysis = Callable[[LoopBody], dict[str, Any]]
+_FeatureLayout = tuple[_FeatureAnalysis, str, str, str, int, int, int, bool | None]
+_loop_features_cache: WeakKeyDictionary[core.Jaxpr, dict[_FeatureLayout, dict[str, Any]]] = WeakKeyDictionary()
+_loop_features_lock = RLock()
+
+
+def _cached_loop_features(
+    loop: LoopBody, analyze: _FeatureAnalysis, *, print_color: bool | None = None,
+) -> dict[str, Any]:
+    """Share static analysis across contexts without retaining the JAX body."""
+    layout = (
+        analyze, loop.loop_kind, loop.loop_primitive, loop.source,
+        loop.num_consts, loop.num_carry, loop.num_xs, print_color,
+    )
+    with _loop_features_lock:
+        layouts = _loop_features_cache.get(loop.jaxpr)
+        features = layouts.get(layout) if layouts is not None else None
+    if features is None:
+        features = analyze(loop)
+        with _loop_features_lock:
+            _loop_features_cache.setdefault(loop.jaxpr, {})[layout] = features
+    return features
 
 
 def _prod(shape: Sequence[int]) -> int:
@@ -604,8 +630,29 @@ def extract_features(
 def _extract_loop_features(
     loop: LoopBody, *, trip_count: int, factor: int, started: float,
     B: float | None = None, R: int | None = None, backend: str | None = None,
-    device: str | None = None, body_hash: str | None = None,
+    device: str | None = None,
 ) -> dict[str, Any]:
+    # The frozen body hash uses JAX's printed representation, including its color setting.
+    static = _cached_loop_features(loop, _static_loop_features, print_color=jax.config.jax_pprint_use_color)
+    features = {
+        **static,
+        **_loop_count_features(trip_count, factor),
+        "backend": backend if backend is not None else jax.default_backend(),
+        "device": device if device is not None else str(jax.devices()[0]),
+        "B": None if B is None else float(B),
+        "R": None if R is None else int(R),
+        "unrolled_equations": int(static["num_equations"] * factor),
+        "extraction_ms": (time.perf_counter() - started) * 1e3,
+    }
+    try:
+        return {column: features[column] for column in FEATURE_COLUMNS}
+    except KeyError as error:
+        missing = set(FEATURE_COLUMNS).difference(features)
+        raise FeatureExtractionError(f"feature extractor omitted columns: {sorted(missing)}") from error
+
+
+def _static_loop_features(loop: LoopBody) -> dict[str, Any]:
+    """Analyze a live JAX body independently of the factor and caller context."""
     jaxpr = loop.jaxpr
 
     invars = list(jaxpr.invars)
@@ -676,18 +723,11 @@ def _extract_loop_features(
     dependence = _dependence_features(jaxpr)
     dtype_names = sorted({str(dtype) for dtype in dtypes})
     bytes_moved_proxy = input_bytes + output_bytes + intermediate_bytes
-    if body_hash is None:
-        body_hash = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
 
-    features: dict[str, Any] = {
+    return {
         "loop_kind": loop.loop_kind,
         "loop_primitive": loop.loop_primitive,
-        **_loop_count_features(trip_count, factor),
-        "backend": backend if backend is not None else jax.default_backend(),
-        "device": device if device is not None else str(jax.devices()[0]),
         "dtype_bits": int(dtype_bits),
-        "B": None if B is None else float(B),
-        "R": None if R is None else int(R),
         "num_consts": int(loop.num_consts),
         "num_carry": int(loop.num_carry),
         "num_loop_carried": int(len(state_carry_avals)),
@@ -695,7 +735,6 @@ def _extract_loop_features(
         "num_invars": int(len(invars)),
         "num_outvars": int(len(outvars)),
         "num_equations": int(num_equations),
-        "unrolled_equations": int(num_equations * factor),
         "eq_elementwise": int(counts["elementwise"]),
         "eq_dot": int(counts["dot"]),
         "eq_reduce": int(counts["reduce"]),
@@ -728,15 +767,8 @@ def _extract_loop_features(
             float(flops_proxy / bytes_moved_proxy) if bytes_moved_proxy > 0 else 0.0
         ),
         "equations_per_iteration": int(num_equations),
-        "body_hash": body_hash,
-        "extraction_ms": float((time.perf_counter() - started) * 1e3),
+        "body_hash": hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16],
     }
-    missing = set(FEATURE_COLUMNS).difference(features)
-    if missing:
-        raise FeatureExtractionError(
-            f"feature extractor omitted columns: {sorted(missing)}"
-        )
-    return {column: features[column] for column in FEATURE_COLUMNS}
 
 
 def extract_features_from_workload(

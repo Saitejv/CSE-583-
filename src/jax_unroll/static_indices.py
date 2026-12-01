@@ -35,12 +35,6 @@ def index_features(loop: LoopBody) -> dict[str, int]:
     constant = _SOURCE_MASKS["constant"]
     unknown = _SOURCE_MASKS["unknown"]
 
-    def merge(origins):
-        result = 0
-        for origin in origins:
-            result |= origin
-        return (result & ~constant) or constant
-
     def nested_jaxprs(value: Any):
         if hasattr(value, "jaxpr"):
             yield value.jaxpr
@@ -61,38 +55,41 @@ def index_features(loop: LoopBody) -> dict[str, int]:
 
         for eqn in jaxpr.eqns:
             name = eqn.primitive.name
-            origins = [source(var) for var in eqn.invars]
-            if name == "gather" or name.startswith("scatter"):
+            if name in {"jit", "pjit"} and "jaxpr" in eqn.params:
+                inner = eqn.params["jaxpr"]
+                inner = getattr(inner, "jaxpr", inner)
+                for var, origin in zip(eqn.outvars, walk(inner, map(source, eqn.invars)), strict=True):
+                    if isinstance(var, core.Var):
+                        env[var] = origin
+                continue
+            scatter = name.startswith("scatter")
+            if name == "gather" or scatter:
                 kind = name.replace("-", "_")
                 if kind not in KINDS:
                     kind = "scatter_other"
                 counts[f"index_{kind}_count"] += 1
-                index_source = origins[1] if len(origins) > 1 else unknown
+                index_source = source(eqn.invars[1]) if len(eqn.invars) > 1 else unknown
                 for mask, column in _SOURCE_COLUMNS:
                     if index_source & mask:
                         counts[column] += 1
                 counts["index_mixed_sources_count"] += int(index_source.bit_count() > 1)
-            if name in {"jit", "pjit"} and "jaxpr" in eqn.params:
-                inner = eqn.params["jaxpr"]
-                inner = getattr(inner, "jaxpr", inner)
-                outputs = walk(inner, origins)
-            else:
-                opaque = [
-                    inner
-                    for key, value in eqn.params.items()
-                    if not (name.startswith("scatter") and key == "update_jaxpr")
-                    for inner in nested_jaxprs(value)
-                ]
-                combined = merge(origins)
-                if opaque:
-                    counts["index_opaque_call_count"] += 1
-                    for inner in opaque:
-                        walk(inner, [unknown] * len(inner.invars))
-                    combined = (combined | unknown) & ~constant
-                outputs = [combined] * len(eqn.outvars)
-            for var, origin in zip(eqn.outvars, outputs, strict=True):
+            combined = 0
+            for var in eqn.invars:
+                combined |= source(var)
+            opaque = False
+            for key, value in eqn.params.items():
+                if scatter and key == "update_jaxpr":
+                    continue
+                for inner in nested_jaxprs(value):
+                    opaque = True
+                    walk(inner, [unknown] * len(inner.invars))
+            if opaque:
+                counts["index_opaque_call_count"] += 1
+                combined |= unknown
+            combined = (combined & ~constant) or constant
+            for var in eqn.outvars:
                 if isinstance(var, core.Var):
-                    env[var] = origin
+                    env[var] = combined
         return [source(var) for var in jaxpr.outvars]
 
     inputs = []
