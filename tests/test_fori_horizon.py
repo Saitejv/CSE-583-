@@ -43,7 +43,7 @@ def test_outside_guard_uses_feasible_warm_incumbent(change):
 def test_short_and_budget_bypass_before_load_or_trace(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("bypass performed feature extraction or model loading")
-    monkeypatch.setattr("jax_unroll.selector.extract_features", forbidden)
+    monkeypatch.setattr("jax_unroll.selector._extract_loop_features", forbidden)
     engine = DecisionEngine(model_loader=forbidden, payoff=RULE)
     for shape, h, budget in [((32,32),1,None), ((512,),1200,None), ((2,2),1500,None),
                               ((32,32),1800,3)]:

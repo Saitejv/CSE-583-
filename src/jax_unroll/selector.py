@@ -6,7 +6,9 @@ import json
 import math
 import os
 import tempfile
+import time
 from dataclasses import asdict, dataclass
+from functools import cached_property
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Mapping, Sequence
@@ -16,7 +18,12 @@ import jax
 import jaxlib
 from jax.extend import core
 
-from jax_unroll.features import _extend_features, extract_features, extract_loop_body
+from jax_unroll.features import (
+    _extend_features,
+    _extract_loop_features,
+    _loop_count_features,
+    extract_loop_body,
+)
 from jax_unroll.model import CostModel, LogCosts
 from jax_unroll.schema import FACTORS, FEATURE_VERSION
 
@@ -320,6 +327,10 @@ class RiskAwarePolicy:
             carry_bytes += aval.size * aval.dtype.itemsize
         return carry_bytes >= self.large_carry_bytes
 
+    @cached_property
+    def _cache_suffix(self) -> str:
+        return f"|payoff-v1|{self!r}"
+
     def choose(self, predictions: Mapping[int, LogCosts] | None, *,
                B: float | None = None, R: int = 1) -> int:
         B, R = _context(B, R)
@@ -466,12 +477,13 @@ class Decision:
 class _TraceForecast:
     model: CostModel
     namespace: tuple[str, int, str]
+    features: Mapping[str, Any]
     predictions: Mapping[int, LogCosts] | None
 
 
 @dataclass(frozen=True)
 class _TraceAnalysis:
-    layout: tuple[str, str, int, int, int, int]
+    layout: tuple[str, str, int, int, int]
     signature: LoopSignature
     forecast: _TraceForecast | None = None
 
@@ -539,7 +551,8 @@ class DecisionEngine:
         before deferred loading or feature extraction.
         """
         B, R = _context(B, R)
-        payoff = None if throughput_only else self.payoff
+        configured_payoff = self.payoff
+        payoff = None if throughput_only else configured_payoff
         if payoff is not None and (
             R <= 1
             or (isinstance(payoff, (HorizonPolicy, RiskAwarePolicy)) and not payoff.needs_forecast(R, fori_carry))
@@ -550,8 +563,10 @@ class DecisionEngine:
         model = self._require_model()
         backend = backend if backend is not None else jax.default_backend()
         policy_version = model.version
-        if self.payoff is not None:
-            policy_version = f"{policy_version}|payoff-v1|{self.payoff!r}"
+        if type(configured_payoff) is RiskAwarePolicy:
+            policy_version += configured_payoff._cache_suffix
+        elif configured_payoff is not None:
+            policy_version = f"{policy_version}|payoff-v1|{configured_payoff!r}"
         namespace = (backend, FEATURE_VERSION, policy_version)
         compatible = (
             backend == model.backend and model.feature_version == FEATURE_VERSION
@@ -567,67 +582,82 @@ class DecisionEngine:
             if cached is not None:
                 return Decision(cached, signature, cache_hit=True)
         risk_predict = getattr(model, "predict_for_risk", None) if type(payoff) is RiskAwarePolicy else None
-        traced = None
+        if not isinstance(trip_count, int) or trip_count <= 0:
+            return Decision(1, fallback_reason="feature_extraction_failed")
+        started = time.perf_counter()
         try:
-            if closed_jaxpr is not None and isinstance(trip_count, int):
-                loop = extract_loop_body(closed_jaxpr=closed_jaxpr, loop_kind=loop_kind)
-                layout = (
-                    loop.loop_kind, loop.loop_primitive, loop.num_consts,
-                    loop.num_carry, loop.num_xs, trip_count,
-                )
-                with self._trace_lock:
-                    traced = self._trace_analyses.get(loop.jaxpr)
-                if traced is not None and traced.layout != layout:
-                    traced = None
-            else:
-                loop = None
+            loop = extract_loop_body(
+                fn if closed_jaxpr is None else None, args, closed_jaxpr=closed_jaxpr, loop_kind=loop_kind,
+            )
         except Exception:
             return Decision(1, fallback_reason="feature_extraction_failed")
 
+        layout = (
+            loop.loop_kind, loop.loop_primitive, loop.num_consts,
+            loop.num_carry, loop.num_xs,
+        )
+        with self._trace_lock:
+            previous = self._trace_analyses.get(loop.jaxpr)
+        same_layout = previous is not None and previous.layout == layout
+        traced = previous if same_layout and previous.signature.trip_count == trip_count else None
         if traced is not None:
             key = CacheKey(traced.signature, B, R, throughput_only)
             cached = self.cache.get(namespace, key)
             if cached is not None:
                 return Decision(cached, traced.signature, cache_hit=True)
             forecast = traced.forecast
-            if risk_predict is not None and forecast is not None and (
-                forecast.model is model and forecast.namespace == namespace
+            if (
+                forecast is not None and forecast.model is model and forecast.namespace == namespace
+                and (risk_predict is not None or (payoff is None and forecast.predictions is not None))
             ):
                 try:
-                    factor = payoff.choose(forecast.predictions, B=B, R=R)
+                    if payoff is None:
+                        factor = select_factor(forecast.predictions, B=B, R=R, throughput_only=throughput_only)
+                    else:
+                        factor = payoff.choose(forecast.predictions, B=B, R=R)
                 except (ArithmeticError, ValueError, TypeError, KeyError):
                     return Decision(1, traced.signature, fallback_reason="prediction_failed")
                 self.cache.put(namespace, key, factor)
                 return Decision(factor, traced.signature)
 
-        try:
-            feature_block = getattr(model, "loop_features", None)
-            extract_fn = None if closed_jaxpr is not None else fn
-            extract_args = () if closed_jaxpr is not None else args
-            features = extract_features(
-                extract_fn, extract_args, trip_count=trip_count, factor=1,
-                loop_kind=loop_kind, backend=backend, closed_jaxpr=closed_jaxpr,
-                feature_block=feature_block if loop is None else None,
-            )
-        except Exception:
-            return Decision(1, fallback_reason="feature_extraction_failed")
+        previous_forecast = previous.forecast if previous is not None else None
+        reuse_features = (
+            same_layout and previous_forecast is not None and previous_forecast.model is model
+            and previous_forecast.namespace[:2] == namespace[:2]
+        )
+        if reuse_features:
+            # A new trip count changes the count-derived columns for this body.
+            features = dict(previous_forecast.features)
+            features.update(_loop_count_features(trip_count, 1))
+            features["extraction_ms"] = (time.perf_counter() - started) * 1e3
+        else:
+            try:
+                features = _extract_loop_features(
+                    loop, trip_count=trip_count, factor=1, backend=backend, started=started,
+                    body_hash=previous.signature.body_hash if previous is not None else None,
+                )
+            except Exception:
+                return Decision(1, fallback_reason="feature_extraction_failed")
 
         signature = LoopSignature.from_features(features)
-        if loop is not None and traced is None:
+        if traced is None:
             # JAX can reuse a body across outer traces. Never keep that body alive here.
             with self._trace_lock:
                 current = self._trace_analyses.get(loop.jaxpr)
-                if current is None or current.layout != layout:
+                if current is None or current.layout != layout or current.signature.trip_count != trip_count:
                     self._trace_analyses[loop.jaxpr] = _TraceAnalysis(layout, signature)
-        key = CacheKey(signature, B, R, throughput_only)
-        cached = self.cache.get(namespace, key)
-        if cached is not None:
-            return Decision(cached, signature, cache_hit=True)
-        if loop is not None and feature_block is not None:
-            # The cache key uses the base schema. Rich analysis is only
-            # needed if the factor must be predicted.
+        if traced is None or traced.signature != signature:
+            key = CacheKey(signature, B, R, throughput_only)
+            cached = self.cache.get(namespace, key)
+            if cached is not None:
+                return Decision(cached, signature, cache_hit=True)
+        # The cache key uses the base schema. Rich analysis is only needed
+        # if the factor must be predicted.
+        if not reuse_features:
             try:
-                _extend_features(features, loop, feature_block)
+                feature_block = getattr(model, "loop_features", None)
+                if feature_block is not None:
+                    _extend_features(features, loop, feature_block)
             except Exception:
                 return Decision(1, fallback_reason="feature_extraction_failed")
         try:
@@ -645,8 +675,8 @@ class DecisionEngine:
                 factor = payoff.choose(predictions, B=B, R=R)
         except (ArithmeticError, ValueError, TypeError, KeyError):
             return Decision(1, signature, fallback_reason="prediction_failed")
-        if loop is not None and risk_predict is not None and getattr(model, "_cache_trace_predictions", False):
-            forecast = _TraceForecast(model, namespace, predictions)
+        if (risk_predict is not None or payoff is None) and getattr(model, "_cache_trace_predictions", False):
+            forecast = _TraceForecast(model, namespace, features, predictions)
             with self._trace_lock:
                 self._trace_analyses[loop.jaxpr] = _TraceAnalysis(layout, signature, forecast)
         self.cache.put(namespace, key, factor)

@@ -102,6 +102,31 @@ def test_engine_reuses_decision_and_outer_jit_specialization():
     assert model.predictions == 1
 
 
+def test_shared_body_trace_respects_bounds_and_abstract_carry():
+    class Model:
+        version = "test-shared-body"
+        backend = jax.default_backend()
+        feature_version = FEATURE_VERSION
+        jax_versions = (jax.__version__, jax.lib.__version__)
+
+        def supports(self, features):
+            return True
+
+        def predict_candidates(self, features):
+            return {f: LogCosts(0., -1. if f == 2 else 0.) for f in FACTORS}
+
+    engine = DecisionEngine(Model())
+
+    def body(i, carry):
+        return carry + i
+
+    for start, initial in [(-2, jnp.float32(0)), (3, jnp.float32(0)), (3, jnp.zeros(4, dtype=jnp.int32))]:
+        wrapped = lambda carry: auto_fori_loop(start, start + 8, body, carry, engine=engine, R=100)
+        native = lambda carry: jax.lax.fori_loop(start, start + 8, body, carry, unroll=2)
+        assert str(jax.make_jaxpr(wrapped)(initial)) == str(jax.make_jaxpr(native)(initial))
+        np.testing.assert_array_equal(jax.jit(wrapped)(initial), jax.jit(native)(initial))
+
+
 def test_throughput_policy_uses_the_same_body_and_respects_budget():
     class Model:
         version = "test-throughput"

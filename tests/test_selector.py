@@ -67,7 +67,7 @@ def engine():
 
 def test_decision_traces_once_never_lowers_and_replays_without_trace(engine, monkeypatch):
     workload = build_workload("scalar_recurrence", 64, 1)
-    extract = selector.extract_features
+    extract = selector._extract_loop_features
     calls = []
 
     def count(*args, **kwargs):
@@ -77,7 +77,7 @@ def test_decision_traces_once_never_lowers_and_replays_without_trace(engine, mon
     def forbidden(*args, **kwargs):
         pytest.fail("lowering during decision")
 
-    monkeypatch.setattr(selector, "extract_features", count)
+    monkeypatch.setattr(selector, "_extract_loop_features", count)
     monkeypatch.setattr(type(jax.jit(lambda x: x)), "lower", forbidden)
     options = {"trip_count": 64, "R": 10}
     result = engine.decide(workload.fn, workload.args, **options)
@@ -85,7 +85,7 @@ def test_decision_traces_once_never_lowers_and_replays_without_trace(engine, mon
     assert engine.decide(signature=result.signature, **options).cache_hit
     assert calls == [1]
     assert engine.decide(workload.fn, workload.args, **options).cache_hit
-    assert calls == [1, 1]
+    assert calls == [1]
 
 
 def test_extraction_failure_and_unsupported_trip(engine):

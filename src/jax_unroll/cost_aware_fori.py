@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from zipfile import ZipFile
 
 import numpy as np
 
@@ -496,7 +498,10 @@ def _finalize_branchless(
 class _PackedForest:
     """Zero-dependency branchless vectorized evaluator for HistGBDT and ExtraTrees ensembles."""
 
-    __slots__ = ("left", "right", "feat", "thresh", "value", "roots", "base", "mode", "depth")
+    __slots__ = (
+        "left", "right", "feat", "thresh", "value", "roots", "base", "mode", "depth",
+        "root_splits",
+    )
 
     def __init__(
         self,
@@ -521,12 +526,19 @@ class _PackedForest:
         self.base = base
         self.mode = mode
         self.depth = int(depth)
+        self.root_splits = (
+            self.feat[self.roots], self.thresh[self.roots],
+            self.left[self.roots], self.right[self.roots],
+        )
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         left, right, feat, thresh = self.left, self.right, self.feat, self.thresh
+        root_feat, root_thresh, root_left, root_right = self.root_splits
         if X.ndim == 1:
             idx = self.roots
-            for _ in range(self.depth):
+            if self.depth:
+                idx = np.where(X[root_feat] <= root_thresh, root_left, root_right)
+            for _ in range(1, self.depth):
                 idx = np.where(X[feat[idx]] <= thresh[idx], left[idx], right[idx])
             leaf_vals = self.value[idx]  # (n_trees, n_outputs)
             if self.mode == "sum":
@@ -543,8 +555,11 @@ class _PackedForest:
         n_rows, n_cols = X.shape
         x_flat = np.ascontiguousarray(X).ravel()
         row_off = (np.arange(n_rows, dtype=np.intp) * n_cols)[:, None]
-        idx = np.broadcast_to(self.roots, (n_rows, len(self.roots)))
-        for _ in range(self.depth):
+        if self.depth:
+            idx = np.where(x_flat[row_off + root_feat] <= root_thresh, root_left, root_right)
+        else:
+            idx = np.broadcast_to(self.roots, (n_rows, len(self.roots)))
+        for _ in range(1, self.depth):
             idx = np.where(x_flat[row_off + feat[idx]] <= thresh[idx], left[idx], right[idx])
         leaf_vals = self.value[idx]  # (n_rows, n_trees, n_outputs)
         if self.mode == "sum":
@@ -646,23 +661,31 @@ class CostAwareForiPredictor:
     @classmethod
     def load(cls, path: Path | None = None) -> CostAwareForiPredictor:
         resolved = DATA_PATH if path is None else Path(path)
-        with np.load(resolved, allow_pickle=False) as archive:
-            version = str(archive["version"].item())
-            backend = str(archive["backend"].item())
-            feature_version = int(archive["feature_version"].item())
-            jax_versions = (str(archive["jax_version"].item()), str(archive["jaxlib_version"].item()))
+        with ZipFile(resolved) as archive:
+            def array(key: str) -> np.ndarray:
+                entry = archive.getinfo(f"{key}.npy")
+                # Read small members in one pass. Larger custom forests can stream.
+                if entry.file_size <= 256 * 1024:
+                    return np.lib.format.read_array(BytesIO(archive.read(entry)), allow_pickle=False)
+                with archive.open(entry) as stream:
+                    return np.lib.format.read_array(stream, allow_pickle=False)
+
+            version = str(array("version").item())
+            backend = str(array("backend").item())
+            feature_version = int(array("feature_version").item())
+            jax_versions = (str(array("jax_version").item()), str(array("jaxlib_version").item()))
             forests: dict[str, _PackedForest] = {}
             for name in _FOREST_NAMES:
                 forests[name] = _PackedForest(
-                    left=archive[f"{name}_left"],
-                    right=archive[f"{name}_right"],
-                    feat=archive[f"{name}_feat"],
-                    thresh=archive[f"{name}_thresh"],
-                    value=archive[f"{name}_value"],
-                    roots=archive[f"{name}_roots"],
-                    base=archive[f"{name}_base"],
-                    mode=str(archive[f"{name}_mode"].item()),
-                    depth=int(archive[f"{name}_depth"].item()),
+                    left=array(f"{name}_left"),
+                    right=array(f"{name}_right"),
+                    feat=array(f"{name}_feat"),
+                    thresh=array(f"{name}_thresh"),
+                    value=array(f"{name}_value"),
+                    roots=array(f"{name}_roots"),
+                    base=array(f"{name}_base"),
+                    mode=str(array(f"{name}_mode").item()),
+                    depth=int(array(f"{name}_depth").item()),
                 )
         return cls(
             version=version, backend=backend,

@@ -526,6 +526,20 @@ def _extend_features(
     features.update(extra)
 
 
+def _loop_count_features(trip_count: int, factor: int) -> dict[str, Any]:
+    full_chunks, remainder = divmod(trip_count, factor)
+    return {
+        "trip_count": int(trip_count),
+        "factor": int(factor),
+        "full_chunks": int(full_chunks),
+        "remainder": int(remainder),
+        "remainder_ratio": float(remainder / trip_count),
+        "divides_evenly": bool(remainder == 0),
+        "has_tail": bool(remainder > 0),
+        "factor_over_trip": float(factor / trip_count),
+    }
+
+
 def extract_features(
     fn: Callable[..., Any] | None = None,
     args: Sequence[Any] = (),
@@ -578,6 +592,20 @@ def extract_features(
         body_num_xs=body_num_xs,
         closed_jaxpr=closed_jaxpr,
     )
+    result = _extract_loop_features(
+        loop, trip_count=trip_count, factor=factor, B=B, R=R, backend=backend,
+        device=device, started=started,
+    )
+    if feature_block is not None:
+        _extend_features(result, loop, feature_block)
+    return result
+
+
+def _extract_loop_features(
+    loop: LoopBody, *, trip_count: int, factor: int, started: float,
+    B: float | None = None, R: int | None = None, backend: str | None = None,
+    device: str | None = None, body_hash: str | None = None,
+) -> dict[str, Any]:
     jaxpr = loop.jaxpr
 
     invars = list(jaxpr.invars)
@@ -647,21 +675,14 @@ def extract_features(
         max_tensor_bytes = max_inline_bytes
     dependence = _dependence_features(jaxpr)
     dtype_names = sorted({str(dtype) for dtype in dtypes})
-    remainder = trip_count % factor
     bytes_moved_proxy = input_bytes + output_bytes + intermediate_bytes
-    body_hash = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
+    if body_hash is None:
+        body_hash = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
 
     features: dict[str, Any] = {
         "loop_kind": loop.loop_kind,
         "loop_primitive": loop.loop_primitive,
-        "trip_count": int(trip_count),
-        "factor": int(factor),
-        "full_chunks": int(trip_count // factor),
-        "remainder": int(remainder),
-        "remainder_ratio": float(remainder / trip_count),
-        "divides_evenly": bool(remainder == 0),
-        "has_tail": bool(remainder > 0),
-        "factor_over_trip": float(factor / trip_count),
+        **_loop_count_features(trip_count, factor),
         "backend": backend if backend is not None else jax.default_backend(),
         "device": device if device is not None else str(jax.devices()[0]),
         "dtype_bits": int(dtype_bits),
@@ -715,10 +736,7 @@ def extract_features(
         raise FeatureExtractionError(
             f"feature extractor omitted columns: {sorted(missing)}"
         )
-    result = {column: features[column] for column in FEATURE_COLUMNS}
-    if feature_block is not None:
-        _extend_features(result, loop, feature_block)
-    return result
+    return {column: features[column] for column in FEATURE_COLUMNS}
 
 
 def extract_features_from_workload(

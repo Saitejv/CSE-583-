@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from operator import index
+from threading import RLock
+from types import FunctionType
 from typing import Any, Callable
+from weakref import WeakKeyDictionary, ref
 
 import jax
 import jax.numpy as jnp
@@ -12,6 +15,35 @@ from jax.extend import core
 from jax.extend.core import concrete_or_error
 
 from jax_unroll.selector import DecisionEngine, HorizonPolicy, RiskAwarePolicy
+
+
+_rolled_traces: WeakKeyDictionary[FunctionType, Callable[..., Any] | None] = WeakKeyDictionary()
+_rolled_trace_lock = RLock()
+
+
+def _trace_fori_loop(
+    lower: Any, upper: Any, body_fun: Callable[..., Any], carry: Any, rolled: Callable[..., Any],
+) -> tuple[core.ClosedJaxpr, Any]:
+    if type(lower) is not int or type(upper) is not int or type(body_fun) is not FunctionType:
+        return jax.make_jaxpr(rolled, return_shape=True)(carry)
+    with _rolled_trace_lock:
+        if body_fun not in _rolled_traces:
+            # Bodies created inside another trace often appear only once.
+            _rolled_traces[body_fun] = trace = None
+        else:
+            trace = _rolled_traces[body_fun]
+            if trace is None:
+                # Keep the staging function stable without keeping closed-over values alive.
+                body_ref = ref(body_fun)
+
+                def run(start, stop, init):
+                    return lax.fori_loop(start, stop, body_ref(), init)
+
+                trace = jax.make_jaxpr(run, static_argnums=(0, 1), return_shape=True)
+                _rolled_traces[body_fun] = trace
+    if trace is None:
+        return jax.make_jaxpr(rolled, return_shape=True)(carry)
+    return trace(lower, upper, carry)
 
 
 def auto_scan(
@@ -94,7 +126,7 @@ def auto_fori_loop(
             ).factor
             return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
-        closed, out_shape = jax.make_jaxpr(rolled, return_shape=True)(init_val)
+        closed, out_shape = _trace_fori_loop(lower, upper, body_fun, init_val, rolled)
         factor = engine.decide(
             rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
             B=B, R=R, throughput_only=throughput_only, closed_jaxpr=closed, **hints,

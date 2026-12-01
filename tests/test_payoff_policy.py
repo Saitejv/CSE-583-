@@ -81,7 +81,7 @@ def test_wrapper_horizons_budget_and_policy_cache(payoff, predictions, monkeypat
         def forbidden(*args, **kwargs):
             pytest.fail("single-call payoff fallback extracted features")
 
-        patch.setattr(selector, "extract_features", forbidden)
+        patch.setattr(selector, "_extract_loop_features", forbidden)
         assert str(jax.make_jaxpr(wrapped(engine, R=1))()) == graph
     assert model.evaluations == 0
 
