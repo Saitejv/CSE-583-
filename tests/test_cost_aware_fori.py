@@ -157,8 +157,16 @@ def test_retraced_fori_body_reuses_exact_decision(monkeypatch):
         patch.setattr(CostAwareForiPredictor, "loop_features", staticmethod(forbidden))
         assert engine.decide(closed_jaxpr=equivalent, **context) == replace(expected, cache_hit=True)
 
-    other_context = engine.decide(closed_jaxpr=retraced, **{**context, "R": 10000})
-    assert not other_context.cache_hit
+    # The same forecast serves a changed budget and horizon, while the factor
+    # decision is stored separately for each context.
+    other_context = {**context, "R": 10000, "B": 20}
+    other_expected = cost_aware_engine().decide(closed_jaxpr=retraced, **other_context)
+    with monkeypatch.context() as patch:
+        patch.setattr(CostAwareForiPredictor, "loop_features", staticmethod(forbidden))
+        patch.setattr(CostAwareForiPredictor, "predict_for_risk", forbidden)
+        assert engine.decide(closed_jaxpr=retraced, **other_context) == other_expected
+        assert engine.decide(closed_jaxpr=retraced, **other_context) == replace(other_expected, cache_hit=True)
+
     longer = engine.decide(closed_jaxpr=trace(512), **{**context, "trip_count": 512})
     assert not longer.cache_hit
     assert longer.signature == replace(expected.signature, trip_count=512)
@@ -190,9 +198,27 @@ def test_row_to_array_matches_frame_to_matrix_and_series_inputs():
         assert model.predict_for_risk(row, q80_gate=first_eligible) == p_dict
         assert model.predict_for_risk(row, q80_gate=math.nextafter(first_eligible, -math.inf)) is None
 
+    malformed = {**rows[0], "trip_count": 0, "last_dim_max": math.inf, "dependence_density": math.nan}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        np.testing.assert_array_equal(row_to_array(malformed), frame_to_matrix(pd.DataFrame([malformed]))[0])
+
     assert not model.supports({**rows[0], "trip_count": 8})
     assert not model.supports({**rows[0], "loop_kind": "scan"})
     assert model.feature_version == FEATURE_VERSION
+
+
+def test_cached_risk_veto_does_not_apply_to_other_policies_or_throughput():
+    spec, variant, trip = wf_settings("test")[0]
+    workload = spec.build(trip, 1, variant)
+    closed = jax.make_jaxpr(workload.fn)(*workload.args)
+    engine = cost_aware_engine(payoff=RiskAwarePolicy(q80_gate=-10.0))
+    context = dict(closed_jaxpr=closed, trip_count=trip, loop_kind="fori_loop", R=5000)
+
+    assert engine.decide(**context).factor == 1
+    assert engine.decide(**context, throughput_only=True).factor > 1
+
+    engine.payoff = RiskAwarePolicy()
+    assert engine.decide(**context).factor == cost_aware_engine().decide(**context).factor > 1
 
 
 def test_risk_aware_low_r_small_carry_bypass_and_large_carry_forecast(monkeypatch):

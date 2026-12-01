@@ -102,9 +102,10 @@ def auto_fori_loop(
         eqns = closed.jaxpr.eqns
         if len(eqns) == 1 and eqns[0].primitive.name == "scan" and "unroll" in eqns[0].params:
             scan_eqn = eqns[0]
-            updated_eqn = scan_eqn.replace(params=dict(scan_eqn.params, unroll=factor))
-            updated_closed = core.ClosedJaxpr(closed.jaxpr.replace(eqns=[updated_eqn]), closed.consts)
-            flat_out = core.jaxpr_as_fun(updated_closed)(*jax.tree.leaves(init_val))
+            if factor != scan_eqn.params["unroll"]:
+                updated_eqn = scan_eqn.replace(params=dict(scan_eqn.params, unroll=factor))
+                closed = core.ClosedJaxpr(closed.jaxpr.replace(eqns=[updated_eqn]), closed.consts)
+            flat_out = core.jaxpr_as_fun(closed)(*jax.tree.leaves(init_val))
             return jax.tree.unflatten(jax.tree.structure(out_shape), flat_out)
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 

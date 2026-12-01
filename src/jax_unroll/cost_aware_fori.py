@@ -158,8 +158,11 @@ def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
             prims_seen.add(p)
             if p in ("cond", "while", "scan"):
                 counts["n_cond_nested"] += 1
-            out_elems = sum(_aval_elements(v.aval) for v in eqn.outvars)
-            out_bytes = sum(_aval_bytes(v.aval) for v in eqn.outvars)
+            out_elems = out_bytes = 0
+            for value in eqn.outvars:
+                aval = value.aval
+                out_elems += _aval_elements(aval)
+                out_bytes += _aval_bytes(aval)
             if out_elems > counts["max_op_elems"]:
                 counts["max_op_elems"] = out_elems
             counts["total_op_elems"] += out_elems
@@ -252,7 +255,7 @@ def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
     }
 
 
-_NumericColumn = np.ndarray | np.float64
+_NumericColumn = np.ndarray | float | np.float64
 
 
 def _ratio_block(
@@ -301,7 +304,7 @@ def _ratio_block(
     lpath: _NumericColumn,
     top_bytes: _NumericColumn,
     celems: _NumericColumn,
-) -> tuple[_NumericColumn | np.bool_, ...]:
+) -> tuple[_NumericColumn | bool | np.bool_, ...]:
     transcendental_size = tr_elems / n_tr
     wflops = flops + 20.0 * tr_elems + 8.0 * div_elems
     return (
@@ -382,17 +385,19 @@ def frame_to_matrix(frame: Any) -> np.ndarray:
         lpath=np.maximum(1.0, col("longest_path")), top_bytes=col("total_op_bytes"),
         celems=col("carry_elements"),
     )
-    return np.nan_to_num(np.column_stack((x_log, x_raw, *ratios)), nan=0.0, posinf=0.0, neginf=0.0)
+    return np.nan_to_num(np.column_stack((x_log, x_raw, *ratios)), copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
     """Convert one feature mapping into a 1D float64 vector matching `frame_to_matrix`."""
-    g = lambda k: np.float64(row[k])
-    x_log = np.log1p(np.clip(np.array([float(row[c]) for c in _LOG_COLS], dtype=float), 0.0, None))
-    x_raw = np.array([float(row[c]) for c in _RAW_COLS], dtype=float)
+    g = lambda k: float(row[k])
+    x_log = np.fromiter(map(row.__getitem__, _LOG_COLS), dtype=float, count=len(_LOG_COLS))
+    np.maximum(x_log, 0.0, out=x_log)
+    np.log1p(x_log, out=x_log)
+    x_raw = np.fromiter(map(row.__getitem__, _RAW_COLS), dtype=float, count=len(_RAW_COLS))
     ratios = _ratio_block(
         neq=np.maximum(1.0, g("num_equations")), cbytes=np.maximum(1.0, g("carry_bytes")),
-        bmov=np.maximum(1.0, g("bytes_moved_proxy")), trip=g("trip_count"),
+        bmov=np.maximum(1.0, g("bytes_moved_proxy")), trip=np.float64(g("trip_count")),
         cs=g("carry_slice_count"), ccat=g("carry_concatenate_count"),
         max_cb=np.maximum(1.0, g("max_carry_array_bytes")), const_b=g("const_bytes"),
         stream_elems=np.maximum(1.0, g("stream_slice_elems")),
@@ -413,14 +418,16 @@ def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
         celems=g("carry_elements"),
     )
     x = np.concatenate((x_log, x_raw, ratios))
-    return np.nan_to_num(x, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+    if not np.isfinite(x).all():
+        np.nan_to_num(x, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+    return x
 
 
 def stack_factor_rows(X: np.ndarray, row_or_frame: Any, factors: Sequence[int]) -> np.ndarray:
     """Append candidate unroll-factor and interaction columns to dense row(s) X."""
     if X.ndim == 1:
         X = X[None, :]
-        col = lambda k: np.array([float(row_or_frame[k])])
+        col = lambda k: float(row_or_frame[k])
     else:
         col = lambda k: row_or_frame[k].to_numpy(dtype=float)
 
@@ -615,6 +622,11 @@ class CostAwareForiPredictor:
     """Compact pure-NumPy predictor for end-to-end unroll selection on CPU."""
 
     loop_features = staticmethod(rich_fori_features)
+
+    @property
+    def _cache_trace_predictions(self) -> bool:
+        # Custom predictors can have stateful feature or prediction hooks.
+        return type(self) is CostAwareForiPredictor
 
     def __init__(
         self,

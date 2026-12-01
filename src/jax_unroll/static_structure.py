@@ -9,8 +9,6 @@ No lowering, compilation, execution, or runtime array inspection occurs here.
 """
 from __future__ import annotations
 
-from typing import Any
-
 from jax.extend import core
 
 from jax_unroll.features import LoopBody, _as_jaxpr, _aval_bytes
@@ -43,16 +41,15 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
         id(value): {index: 0} for index, value in enumerate(carries)
     }
 
-    def roots(value: Any, env: dict[int, dict[int, int]]) -> dict[int, int]:
-        return env.get(id(value), {}) if isinstance(value, core.Var) else {}
+    no_dependencies: dict[int, int] = {}
 
     def walk(jaxpr: core.Jaxpr, env: dict[int, dict[int, int]]) -> list[dict[int, int]]:
         for eqn in jaxpr.eqns:
-            name = str(eqn.primitive)
+            name = eqn.primitive.name
             if name in {"jit", "pjit"} and "jaxpr" in eqn.params:
                 inner = _as_jaxpr(eqn.params["jaxpr"])
                 inner_env = {
-                    id(var): roots(value, env)
+                    id(var): env.get(id(value), no_dependencies)
                     for var, value in zip(inner.invars, eqn.invars, strict=True)
                 }
                 outputs = walk(inner, inner_env)
@@ -61,8 +58,10 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
                 continue
             parents: dict[int, int] = {}
             for value in eqn.invars:
-                for source, depth in roots(value, env).items():
-                    parents[source] = max(parents.get(source, 0), depth + 1)
+                dependencies = env.get(id(value))
+                if dependencies:
+                    for source, depth in dependencies.items():
+                        parents[source] = max(parents.get(source, 0), depth + 1)
             if name == "slice":
                 result["slice_count"] += 1
                 if parents:
@@ -72,14 +71,16 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
                 result["concatenate_count"] += 1
                 if parents:
                     result["carry_concatenate_count"] += 1
-            if any(hasattr(value, "jaxpr") or isinstance(value, core.Jaxpr)
-                   or (isinstance(value, (list, tuple)) and any(
-                       hasattr(child, "jaxpr") or isinstance(child, core.Jaxpr)
-                       for child in value)) for value in eqn.params.values()):
+            if eqn.params and any(
+                hasattr(value, "jaxpr") or isinstance(value, core.Jaxpr)
+                or (isinstance(value, (list, tuple)) and any(
+                    hasattr(child, "jaxpr") or isinstance(child, core.Jaxpr) for child in value
+                )) for value in eqn.params.values()
+            ):
                 result["structural_opaque_count"] += 1
             for value in eqn.outvars:
                 env[id(value)] = parents
-        return [roots(value, env) for value in jaxpr.outvars]
+        return [env.get(id(value), no_dependencies) for value in jaxpr.outvars]
 
     output_dependencies = walk(loop.jaxpr, state)
     output_start = int(loop.loop_kind == "fori_loop" and loop.source == "loop" and loop.num_carry > 0)
