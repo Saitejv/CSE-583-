@@ -151,10 +151,6 @@ class LoopBody:
     source: str
 
 
-def _is_var(value: Any) -> bool:
-    return isinstance(value, core.Var)
-
-
 def _prod(shape: Sequence[int]) -> int:
     return int(math.prod(int(dim) for dim in shape))
 
@@ -484,29 +480,29 @@ def _body_counts(jaxpr: core.Jaxpr) -> tuple[int, dict[str, int], int, int]:
 
 
 def _dependence_features(jaxpr: core.Jaxpr) -> dict[str, float]:
-    eqns = list(jaxpr.eqns)
-    producer: dict[int, int] = {}
-    for index, eqn in enumerate(eqns):
-        for outvar in eqn.outvars:
-            producer[id(outvar)] = index
-
-    depth: dict[int, int] = {}
+    depth_by_value: dict[int, int] = {}
+    longest_path = 0
     edge_count = 0
     uses: dict[int, int] = {}
-    for index, eqn in enumerate(eqns):
-        parents: list[int] = []
+    for eqn in jaxpr.eqns:
+        parent_depth = 0
         for invar in eqn.invars:
-            if _is_var(invar) and id(invar) in producer:
-                parents.append(producer[id(invar)])
-                uses[id(invar)] = uses.get(id(invar), 0) + 1
-        edge_count += len(parents)
-        depth[index] = 1 + max((depth[parent] for parent in parents), default=0)
+            key = id(invar)
+            depth = depth_by_value.get(key, 0)
+            if depth:
+                edge_count += 1
+                uses[key] = uses.get(key, 0) + 1
+                parent_depth = max(parent_depth, depth)
+        depth = parent_depth + 1
+        longest_path = max(longest_path, depth)
+        for outvar in eqn.outvars:
+            depth_by_value[id(outvar)] = depth
 
     return {
-        "longest_path": int(max(depth.values(), default=0)),
+        "longest_path": longest_path,
         "max_out_degree": int(max(uses.values(), default=0)),
         "num_feed_forward_values": int(len(uses)),
-        "dependence_density": float(edge_count / len(eqns)) if eqns else 0.0,
+        "dependence_density": edge_count / len(jaxpr.eqns) if jaxpr.eqns else 0.0,
     }
 
 
@@ -519,6 +515,15 @@ def _sum_avals(avals: Sequence[Any]) -> tuple[int, int]:
 def _validate_like(name: str, value: Any) -> None:
     if name in {"trip_count", "factor"} and not isinstance(value, int):
         raise TypeError(f"{name} must be an int, got {type(value).__name__}")
+
+
+def _extend_features(
+    features: dict[str, Any], loop: LoopBody, feature_block: Callable[[LoopBody], Mapping[str, Any]],
+) -> None:
+    extra = feature_block(loop)
+    if features.keys() & extra.keys():
+        raise FeatureExtractionError("additional features overlap the base schema")
+    features.update(extra)
 
 
 def extract_features(
@@ -607,7 +612,7 @@ def extract_features(
     max_tensor_bytes = 0
     max_rank = 0
     dtype_bits = 0
-    dtype_names: set[str] = set()
+    dtypes = set()
 
     for aval in (*all_input_avals, *out_avals):
         b = _aval_bytes(aval)
@@ -619,7 +624,7 @@ def extract_features(
         bits = _aval_dtype_bits(aval)
         if bits > dtype_bits:
             dtype_bits = bits
-        dtype_names.add(str(aval.dtype))
+        dtypes.add(aval.dtype)
 
     for eqn in jaxpr.eqns:
         for outvar in eqn.outvars:
@@ -635,13 +640,13 @@ def extract_features(
             bits = _aval_dtype_bits(aval)
             if bits > dtype_bits:
                 dtype_bits = bits
-            dtype_names.add(str(aval.dtype))
+            dtypes.add(aval.dtype)
 
     num_equations, counts, flops_proxy, max_inline_bytes = _body_counts(jaxpr)
     if max_inline_bytes > max_tensor_bytes:
         max_tensor_bytes = max_inline_bytes
     dependence = _dependence_features(jaxpr)
-    dtypes = sorted(dtype_names)
+    dtype_names = sorted({str(dtype) for dtype in dtypes})
     remainder = trip_count % factor
     bytes_moved_proxy = input_bytes + output_bytes + intermediate_bytes
     body_hash = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
@@ -692,7 +697,7 @@ def extract_features(
         "const_shapes": _json_shapes(const_avals),
         "input_shapes": _json_shapes(all_input_avals),
         "output_shapes": _json_shapes(out_avals),
-        "dtypes": str(list(dtypes)).replace("'", '"'),
+        "dtypes": str(dtype_names).replace("'", '"'),
         "longest_path": dependence["longest_path"],
         "max_out_degree": dependence["max_out_degree"],
         "num_feed_forward_values": dependence["num_feed_forward_values"],
@@ -712,10 +717,7 @@ def extract_features(
         )
     result = {column: features[column] for column in FEATURE_COLUMNS}
     if feature_block is not None:
-        extra = feature_block(loop)
-        if result.keys() & extra.keys():
-            raise FeatureExtractionError("additional features overlap the base schema")
-        result.update(extra)
+        _extend_features(result, loop, feature_block)
     return result
 
 

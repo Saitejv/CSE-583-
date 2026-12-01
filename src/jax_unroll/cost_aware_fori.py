@@ -252,60 +252,64 @@ def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
     }
 
 
+_NumericColumn = np.ndarray | np.float64
+
+
 def _ratio_block(
     *,
-    neq: np.ndarray,
-    cbytes: np.ndarray,
-    bmov: np.ndarray,
-    trip: np.ndarray,
-    cs: np.ndarray,
-    ccat: np.ndarray,
-    max_cb: np.ndarray,
-    const_b: np.ndarray,
-    stream_elems: np.ndarray,
-    tr_elems: np.ndarray,
-    n_tr: np.ndarray,
-    flops: np.ndarray,
-    div_elems: np.ndarray,
-    max_tr: np.ndarray,
-    dot: np.ndarray,
-    red: np.ndarray,
-    ig: np.ndarray,
-    isc: np.ndarray,
-    isa: np.ndarray,
-    n_trans: np.ndarray,
-    n_cheap: np.ndarray,
-    n_cmp: np.ndarray,
-    n_bit: np.ndarray,
-    n_mut: np.ndarray,
-    n_rgath: np.ndarray,
-    n_seq: np.ndarray,
-    vdiv: np.ndarray,
-    sdiv: np.ndarray,
-    nbcast: np.ndarray,
-    seqns: np.ndarray,
-    nsel_v: np.ndarray,
-    n_roll: np.ndarray,
-    n_dsc: np.ndarray,
-    ldmax: np.ndarray,
-    mcldim: np.ndarray,
-    csl_bytes: np.ndarray,
-    total_elems: np.ndarray,
-    vec_arith: np.ndarray,
-    cupd: np.ndarray,
-    cdep: np.ndarray,
-    cdepth: np.ndarray,
-    lpath: np.ndarray,
-    top_bytes: np.ndarray,
-    celems: np.ndarray,
-) -> np.ndarray:
+    neq: _NumericColumn,
+    cbytes: _NumericColumn,
+    bmov: _NumericColumn,
+    trip: _NumericColumn,
+    cs: _NumericColumn,
+    ccat: _NumericColumn,
+    max_cb: _NumericColumn,
+    const_b: _NumericColumn,
+    stream_elems: _NumericColumn,
+    tr_elems: _NumericColumn,
+    n_tr: _NumericColumn,
+    flops: _NumericColumn,
+    div_elems: _NumericColumn,
+    max_tr: _NumericColumn,
+    dot: _NumericColumn,
+    red: _NumericColumn,
+    ig: _NumericColumn,
+    isc: _NumericColumn,
+    isa: _NumericColumn,
+    n_trans: _NumericColumn,
+    n_cheap: _NumericColumn,
+    n_cmp: _NumericColumn,
+    n_bit: _NumericColumn,
+    n_mut: _NumericColumn,
+    n_rgath: _NumericColumn,
+    n_seq: _NumericColumn,
+    vdiv: _NumericColumn,
+    sdiv: _NumericColumn,
+    nbcast: _NumericColumn,
+    seqns: _NumericColumn,
+    nsel_v: _NumericColumn,
+    n_roll: _NumericColumn,
+    n_dsc: _NumericColumn,
+    ldmax: _NumericColumn,
+    mcldim: _NumericColumn,
+    csl_bytes: _NumericColumn,
+    total_elems: _NumericColumn,
+    vec_arith: _NumericColumn,
+    cupd: _NumericColumn,
+    cdep: _NumericColumn,
+    cdepth: _NumericColumn,
+    lpath: _NumericColumn,
+    top_bytes: _NumericColumn,
+    celems: _NumericColumn,
+) -> tuple[_NumericColumn | np.bool_, ...]:
+    transcendental_size = tr_elems / n_tr
     wflops = flops + 20.0 * tr_elems + 8.0 * div_elems
-    return np.column_stack([
+    return (
         n_trans / neq,
-        tr_elems / n_tr,
-        np.log1p(tr_elems / n_tr),
-        (max_tr >= 16).astype(float),
-        ((max_tr >= 32) & (dot == 0) & (red == 0)).astype(float),
+        transcendental_size,
+        np.log1p(transcendental_size),
+        (max_tr >= 16),
+        ((max_tr >= 32) & (dot == 0) & (red == 0)),
         (n_cheap + n_cmp + n_bit) / neq,
         (n_mut + n_rgath + cs + ccat) / neq,
         (dot + red) / neq,
@@ -315,17 +319,17 @@ def _ratio_block(
         nbcast / neq,
         seqns / neq,
         nsel_v / neq,
-        ((cs > 0) & (ccat == 0)).astype(float),
-        ((cs >= 2) & (ccat >= 1)).astype(float),
-        ((cs >= 2 * np.maximum(1.0, ccat)) & (ccat >= 1)).astype(float),
-        (n_roll > 0).astype(float),
-        (n_dsc > 0).astype(float),
-        (cbytes <= 256).astype(float),
-        (cbytes <= 64).astype(float),
+        ((cs > 0) & (ccat == 0)),
+        ((cs >= 2) & (ccat >= 1)),
+        ((cs >= 2 * np.maximum(1.0, ccat)) & (ccat >= 1)),
+        (n_roll > 0),
+        (n_dsc > 0),
+        (cbytes <= 256),
+        (cbytes <= 64),
         np.log1p(cbytes / 16.0),
-        (ldmax % 4 == 0).astype(float),
-        ((n_seq > 0) & (ig == 0) & (isc == 0) & (isa == 0) & (dot == 0) & (red == 0) & (cs == 0) & (max_tr < 16)).astype(float),
-        (mcldim == trip).astype(float),
+        (ldmax % 4 == 0),
+        ((n_seq > 0) & (ig == 0) & (isc == 0) & (isa == 0) & (dot == 0) & (red == 0) & (cs == 0) & (max_tr < 16)),
+        (mcldim == trip),
         np.log1p(csl_bytes / max_cb),
         np.log1p(tr_elems / cbytes),
         np.log1p(wflops / neq),
@@ -345,7 +349,7 @@ def _ratio_block(
         (trip % 4) / 4.0,
         (trip % 2),
         np.log1p(celems / neq),
-    ])
+    )
 
 
 def frame_to_matrix(frame: Any) -> np.ndarray:
@@ -378,12 +382,12 @@ def frame_to_matrix(frame: Any) -> np.ndarray:
         lpath=np.maximum(1.0, col("longest_path")), top_bytes=col("total_op_bytes"),
         celems=col("carry_elements"),
     )
-    return np.nan_to_num(np.column_stack([x_log, x_raw, ratios]), nan=0.0, posinf=0.0, neginf=0.0)
+    return np.nan_to_num(np.column_stack((x_log, x_raw, *ratios)), nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
     """Convert one feature mapping into a 1D float64 vector matching `frame_to_matrix`."""
-    g = lambda k: np.array([float(row[k])], dtype=float)
+    g = lambda k: np.float64(row[k])
     x_log = np.log1p(np.clip(np.array([float(row[c]) for c in _LOG_COLS], dtype=float), 0.0, None))
     x_raw = np.array([float(row[c]) for c in _RAW_COLS], dtype=float)
     ratios = _ratio_block(
@@ -407,62 +411,52 @@ def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
         cdep=g("carry_dependency_bytes"), cdepth=g("carry_to_carry_max_depth"),
         lpath=np.maximum(1.0, g("longest_path")), top_bytes=g("total_op_bytes"),
         celems=g("carry_elements"),
-    )[0]
-    return np.nan_to_num(np.concatenate([x_log, x_raw, ratios]), nan=0.0, posinf=0.0, neginf=0.0)
+    )
+    x = np.concatenate((x_log, x_raw, ratios))
+    return np.nan_to_num(x, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def stack_factor_rows(X: np.ndarray, row_or_frame: Any, factors: Sequence[int]) -> np.ndarray:
     """Append candidate unroll-factor and interaction columns to dense row(s) X."""
-    single = X.ndim == 1
-    X2 = X[None, :] if single else X
-    if single:
-        trip = np.array([float(row_or_frame["trip_count"])])
-        eq = np.array([float(row_or_frame["num_equations"])])
-        ib = np.array([float(row_or_frame["intermediate_bytes"])])
-        cs = np.array([float(row_or_frame["carry_slice_count"])])
-        ccat = np.array([float(row_or_frame["carry_concatenate_count"])])
-        max_tr = np.array([float(row_or_frame["max_transcendental_elems"])])
-        gstream = np.array([float(row_or_frame["n_gather_stream"] > 0)])
-        seq_clean = np.array([float(
-            row_or_frame["n_seq_index"] > 0
-            and row_or_frame["index_gather_count"] == 0
-            and row_or_frame["eq_dot"] == 0
-            and row_or_frame["carry_slice_count"] == 0
-        )])
+    if X.ndim == 1:
+        X = X[None, :]
+        col = lambda k: np.array([float(row_or_frame[k])])
     else:
         col = lambda k: row_or_frame[k].to_numpy(dtype=float)
-        trip, eq, ib = col("trip_count"), col("num_equations"), col("intermediate_bytes")
-        cs, ccat = col("carry_slice_count"), col("carry_concatenate_count")
-        max_tr = col("max_transcendental_elems")
-        gstream = (col("n_gather_stream") > 0).astype(float)
-        seq_clean = (
-            (col("n_seq_index") > 0)
-            & (col("index_gather_count") == 0)
-            & (col("eq_dot") == 0)
-            & (cs == 0)
-        ).astype(float)
-    n = len(X2)
-    stencil = ((cs >= 2) & (ccat >= 1)).astype(float)
-    vec_trans = (max_tr >= 32).astype(float)
-    parts = []
-    for f in factors:
-        ff = float(f)
-        rem = trip % f
-        parts.append(np.column_stack([
-            X2,
-            np.full(n, ff),
-            np.full(n, math.log2(ff)),
-            (rem > 0).astype(float),
-            rem / ff,
-            np.log1p(trip // f),
-            np.log1p(eq * ff),
-            np.log1p(ib * ff),
-            ff * seq_clean,
-            ff * stencil,
-            ff * vec_trans,
-            ff * gstream,
-        ]))
-    return np.vstack(parts)
+
+    trip, eq, ib = col("trip_count"), col("num_equations"), col("intermediate_bytes")
+    cs, ccat = col("carry_slice_count"), col("carry_concatenate_count")
+    stencil = (cs >= 2) & (ccat >= 1)
+    vec_trans = col("max_transcendental_elems") >= 32
+    stream_gather = col("n_gather_stream") > 0
+    seq_clean = (col("n_seq_index") > 0) & (col("index_gather_count") == 0) & (col("eq_dot") == 0) & (cs == 0)
+
+    factor_values = [float(factor) for factor in factors]
+    if not factor_values:
+        raise ValueError("at least one unroll factor is required")
+    unroll = np.array(factor_values)[:, None]
+    log_unroll = np.array([math.log2(factor) for factor in factor_values])[:, None]
+    remainder = trip % unroll
+    interactions = (
+        unroll,
+        log_unroll,
+        remainder > 0,
+        remainder / unroll,
+        np.log1p(trip // unroll),
+        np.log1p(eq * unroll),
+        np.log1p(ib * unroll),
+        unroll * seq_clean,
+        unroll * stencil,
+        unroll * vec_trans,
+        unroll * stream_gather,
+    )
+    num_features = X.shape[1]
+    width = num_features + len(interactions)
+    rows = np.empty((len(unroll), len(X), width), dtype=np.result_type(X, float))
+    rows[..., :num_features] = X
+    for index, values in enumerate(interactions, start=num_features):
+        rows[..., index] = values
+    return rows.reshape(len(unroll) * len(X), width)
 
 
 def _finalize_branchless(
@@ -510,12 +504,13 @@ class _PackedForest:
         mode: str,
         depth: int,
     ) -> None:
-        self.left = left
-        self.right = right
-        self.feat = feat
+        # NumPy's native index dtype avoids widening each gather during traversal.
+        self.left = left.astype(np.intp, copy=False)
+        self.right = right.astype(np.intp, copy=False)
+        self.feat = feat.astype(np.intp, copy=False)
         self.thresh = thresh
         self.value = value
-        self.roots = roots
+        self.roots = roots.astype(np.intp, copy=False)
         self.base = base
         self.mode = mode
         self.depth = int(depth)
@@ -540,8 +535,8 @@ class _PackedForest:
 
         n_rows, n_cols = X.shape
         x_flat = np.ascontiguousarray(X).ravel()
-        row_off = (np.arange(n_rows, dtype=np.int32) * n_cols)[:, None]
-        idx = np.broadcast_to(self.roots, (n_rows, self.roots.shape[0])).copy()
+        row_off = (np.arange(n_rows, dtype=np.intp) * n_cols)[:, None]
+        idx = np.broadcast_to(self.roots, (n_rows, len(self.roots)))
         for _ in range(self.depth):
             idx = np.where(x_flat[row_off + feat[idx]] <= thresh[idx], left[idx], right[idx])
         leaf_vals = self.value[idx]  # (n_rows, n_trees, n_outputs)
@@ -671,8 +666,32 @@ class CostAwareForiPredictor:
         )
 
     def predict_candidates(self, row: Mapping[str, Any]) -> dict[int, RiskLogCosts]:
+        x, candidates, q80 = self._quantile_inputs(row)
+        return self._predict_costs(x, candidates, q80)
+
+    def predict_for_risk(
+        self, row: Mapping[str, Any], *, q80_gate: float,
+    ) -> dict[int, RiskLogCosts] | None:
+        """Skip remaining forests when the quantile vetoes every larger factor."""
+        if type(self) is not CostAwareForiPredictor:
+            return self.predict_candidates(row)
+        x, candidates, q80 = self._quantile_inputs(row)
+        # NaN quantiles fall back to the predicted warm ratio in RiskAwarePolicy.
+        if all(float(value) > q80_gate for value in q80):
+            return None
+        return self._predict_costs(x, candidates, q80)
+
+    def _quantile_inputs(
+        self, row: Mapping[str, Any],
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         x = row_to_array(row)
-        x4 = stack_factor_rows(x, row, FACTORS)
+        candidates = stack_factor_rows(x, row, FACTORS)
+        q80 = self.forests["q80_hgb"].predict(candidates[1:])[:, 0]
+        return x, candidates, q80
+
+    def _predict_costs(
+        self, x: np.ndarray, x4: np.ndarray, q80: np.ndarray,
+    ) -> dict[int, RiskLogCosts]:
         x3 = x4[1:]  # factors (2, 4, 8)
 
         log_cold = (
@@ -687,7 +706,6 @@ class CostAwareForiPredictor:
             0.55 * self.forests["wr_hgb"].predict(x3)[:, 0]
             + 0.45 * self.forests["wr_et"].predict(x)
         )
-        q80 = self.forests["q80_hgb"].predict(x3)[:, 0]
         p_harm = self.forests["harm_hgb"].predict(x3)[:, 0]
 
         result: dict[int, RiskLogCosts] = {

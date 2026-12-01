@@ -20,8 +20,8 @@ from jax_unroll import (
     auto_fori_loop,
     cost_aware_engine,
 )
-from jax_unroll.cost_aware_fori import frame_to_matrix, rich_fori_features, row_to_array
-from jax_unroll.features import extract_features
+from jax_unroll.cost_aware_fori import frame_to_matrix, rich_fori_features, row_to_array, stack_factor_rows
+from jax_unroll.features import extract_features, extract_loop_body
 from jax_unroll.model import LogCosts, RiskLogCosts
 
 
@@ -125,6 +125,45 @@ def test_risk_aware_policy_validation_and_safety_gates():
     assert defaults.needs_forecast(800, jnp.float32(0.0))
 
 
+def test_retraced_fori_body_reuses_exact_decision(monkeypatch):
+    def body(i, carry):
+        return 0.95 * carry + i
+
+    def trace(trip, step=body):
+        def run(carry):
+            return jax.lax.fori_loop(0, trip, step, carry)
+
+        return jax.make_jaxpr(run)(jnp.float32(0))
+
+    engine = cost_aware_engine()
+    first = trace(256)
+    retraced = trace(256)
+    assert first.jaxpr is not retraced.jaxpr
+    assert extract_loop_body(closed_jaxpr=first).jaxpr is extract_loop_body(closed_jaxpr=retraced).jaxpr
+    context = {"loop_kind": "fori_loop", "trip_count": 256, "R": 5000}
+    expected = engine.decide(closed_jaxpr=first, **context)
+    assert expected.signature is not None and not expected.cache_hit and expected.fallback_reason is None
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("an exact body cache hit must skip feature extraction")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("jax_unroll.selector.extract_features", forbidden)
+        assert engine.decide(closed_jaxpr=retraced, **context) == replace(expected, cache_hit=True)
+
+    equivalent = trace(256, lambda i, carry: 0.95 * carry + i)
+    assert extract_loop_body(closed_jaxpr=first).jaxpr is not extract_loop_body(closed_jaxpr=equivalent).jaxpr
+    with monkeypatch.context() as patch:
+        patch.setattr(CostAwareForiPredictor, "loop_features", staticmethod(forbidden))
+        assert engine.decide(closed_jaxpr=equivalent, **context) == replace(expected, cache_hit=True)
+
+    other_context = engine.decide(closed_jaxpr=retraced, **{**context, "R": 10000})
+    assert not other_context.cache_hit
+    longer = engine.decide(closed_jaxpr=trace(512), **{**context, "trip_count": 512})
+    assert not longer.cache_hit
+    assert longer.signature == replace(expected.signature, trip_count=512)
+
+
 def test_row_to_array_matches_frame_to_matrix_and_series_inputs():
     model = CostAwareForiPredictor.load()
     rows = []
@@ -138,12 +177,18 @@ def test_row_to_array_matches_frame_to_matrix_and_series_inputs():
         rows.append(feat)
     frame = pd.DataFrame(rows)
     mat = frame_to_matrix(frame)
+    batched = stack_factor_rows(mat, frame, FACTORS)
     for i, row in enumerate(rows):
-        np.testing.assert_allclose(row_to_array(row), mat[i], rtol=1e-12, atol=1e-12)
+        x = row_to_array(row)
+        np.testing.assert_allclose(x, mat[i], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(stack_factor_rows(x, row, FACTORS), batched[i::len(rows)], rtol=1e-12, atol=1e-12)
         p_dict = model.predict_candidates(row)
         p_series = model.predict_candidates(frame.iloc[i])
         for factor in FACTORS:
             assert p_dict[factor] == p_series[factor]
+        first_eligible = min(p_dict[factor].log_wr_q80 for factor in FACTORS[1:])
+        assert model.predict_for_risk(row, q80_gate=first_eligible) == p_dict
+        assert model.predict_for_risk(row, q80_gate=math.nextafter(first_eligible, -math.inf)) is None
 
     assert not model.supports({**rows[0], "trip_count": 8})
     assert not model.supports({**rows[0], "loop_kind": "scan"})

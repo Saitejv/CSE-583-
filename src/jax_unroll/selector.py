@@ -10,11 +10,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Mapping, Sequence
+from weakref import WeakKeyDictionary
 
 import jax
 import jaxlib
+from jax.extend import core
 
-from jax_unroll.features import extract_features
+from jax_unroll.features import _extend_features, extract_features, extract_loop_body
 from jax_unroll.model import CostModel, LogCosts
 from jax_unroll.schema import FACTORS, FEATURE_VERSION
 
@@ -479,6 +481,10 @@ class DecisionEngine:
         self._model_lock = RLock() if model_loader is not None else None
         self.cache = cache if cache is not None else DecisionCache()
         self.payoff = payoff
+        self._trace_signatures: WeakKeyDictionary[
+            core.Jaxpr, tuple[tuple[str, str, int, int, int, int], LoopSignature]
+        ] = WeakKeyDictionary()
+        self._trace_lock = RLock()
 
     def _require_model(self) -> CostModel:
         if self._model_loader is not None:
@@ -549,25 +555,56 @@ class DecisionEngine:
             if cached is not None:
                 return Decision(cached, signature, cache_hit=True)
         try:
+            feature_block = getattr(model, "loop_features", None)
+            if closed_jaxpr is not None and isinstance(trip_count, int):
+                loop = extract_loop_body(closed_jaxpr=closed_jaxpr, loop_kind=loop_kind)
+                layout = (
+                    loop.loop_kind, loop.loop_primitive, loop.num_consts,
+                    loop.num_carry, loop.num_xs, trip_count,
+                )
+                with self._trace_lock:
+                    traced = self._trace_signatures.get(loop.jaxpr)
+                if traced is not None and traced[0] == layout:
+                    traced_signature = traced[1]
+                    cached = self.cache.get(namespace, CacheKey(traced_signature, B, R, throughput_only))
+                    if cached is not None:
+                        return Decision(cached, traced_signature, cache_hit=True)
+            else:
+                loop = None
             extract_fn = None if closed_jaxpr is not None else fn
             extract_args = () if closed_jaxpr is not None else args
             features = extract_features(
                 extract_fn, extract_args, trip_count=trip_count, factor=1,
                 loop_kind=loop_kind, backend=backend, closed_jaxpr=closed_jaxpr,
-                feature_block=getattr(model, "loop_features", None),
+                feature_block=feature_block if loop is None else None,
             )
         except Exception:
             return Decision(1, fallback_reason="feature_extraction_failed")
 
         signature = LoopSignature.from_features(features)
+        if loop is not None:
+            # JAX can reuse a body across outer traces. Never keep that body alive here.
+            with self._trace_lock:
+                self._trace_signatures[loop.jaxpr] = (layout, signature)
         key = CacheKey(signature, B, R, throughput_only)
         cached = self.cache.get(namespace, key)
         if cached is not None:
             return Decision(cached, signature, cache_hit=True)
+        if loop is not None and feature_block is not None:
+            # The cache key uses the base schema. Rich analysis is only
+            # needed if the factor must be predicted.
+            try:
+                _extend_features(features, loop, feature_block)
+            except Exception:
+                return Decision(1, fallback_reason="feature_extraction_failed")
         try:
             if not model.supports(features):
                 return Decision(1, signature, fallback_reason="unsupported_features")
-            predictions = model.predict_candidates(features)
+            risk_predict = getattr(model, "predict_for_risk", None) if type(payoff) is RiskAwarePolicy else None
+            predictions = (
+                model.predict_candidates(features) if risk_predict is None
+                else risk_predict(features, q80_gate=payoff.q80_gate)
+            )
             if payoff is None:
                 factor = select_factor(predictions, B=B, R=R, throughput_only=throughput_only)
             elif isinstance(payoff, HorizonPolicy):
