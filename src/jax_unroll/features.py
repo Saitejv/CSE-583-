@@ -161,23 +161,32 @@ def _prod(shape: Sequence[int]) -> int:
 
 def _aval_bytes(aval: Any) -> int:
     try:
-        return _prod(aval.shape) * int(np.dtype(aval.dtype).itemsize)
+        return int(aval.size) * int(aval.dtype.itemsize)
     except Exception:
-        return 0
+        try:
+            return _prod(aval.shape) * int(np.dtype(aval.dtype).itemsize)
+        except Exception:
+            return 0
 
 
 def _aval_elements(aval: Any) -> int:
     try:
-        return _prod(aval.shape)
+        return int(aval.size)
     except Exception:
-        return 0
+        try:
+            return _prod(aval.shape)
+        except Exception:
+            return 0
 
 
 def _aval_dtype_bits(aval: Any) -> int:
     try:
-        return int(np.dtype(aval.dtype).itemsize) * 8
+        return int(aval.dtype.itemsize) * 8
     except Exception:
-        return 0
+        try:
+            return int(np.dtype(aval.dtype).itemsize) * 8
+        except Exception:
+            return 0
 
 
 def _json_shapes(avals: Sequence[Any]) -> str:
@@ -201,7 +210,7 @@ def _iter_loop_candidates(
     """
     candidates: list[tuple[core.JaxprEqn, str]] = []
     for eqn in jaxpr.eqns:
-        primitive = str(eqn.primitive)
+        primitive = eqn.primitive.name
         if primitive in _LOOP_PRIMITIVES:
             candidates.append((eqn, primitive))
         elif primitive in _INLINED_PRIMITIVES and "jaxpr" in eqn.params:
@@ -446,21 +455,28 @@ def _body_counts(jaxpr: core.Jaxpr) -> tuple[int, dict[str, int], int, int]:
         flops = 0
         max_bytes = 0
         for eqn in eqns:
-            primitive = str(eqn.primitive)
+            primitive = eqn.primitive.name
             if primitive in _INLINED_PRIMITIVES and "jaxpr" in eqn.params:
                 inner_n, inner_flops, inner_max = walk(
                     _as_jaxpr(eqn.params["jaxpr"]).eqns
                 )
                 n_eqns += inner_n
                 flops += inner_flops
-                max_bytes = max(max_bytes, inner_max)
+                if inner_max > max_bytes:
+                    max_bytes = inner_max
                 continue
             category = _classify(primitive)
             counts[category] += 1
             n_eqns += 1
             flops += _eqn_flops(eqn, category)
-            for value in (*eqn.invars, *eqn.outvars):
-                max_bytes = max(max_bytes, _aval_bytes(value.aval))
+            for value in eqn.invars:
+                b = _aval_bytes(value.aval)
+                if b > max_bytes:
+                    max_bytes = b
+            for value in eqn.outvars:
+                b = _aval_bytes(value.aval)
+                if b > max_bytes:
+                    max_bytes = b
         return n_eqns, flops, max_bytes
 
     n_eqns, flops, max_bytes = walk(jaxpr.eqns)
@@ -588,21 +604,44 @@ def extract_features(
 
     output_ids = {id(value) for value in outvars}
     intermediate_bytes = 0
-    all_avals = [*all_input_avals, *out_avals]
+    max_tensor_bytes = 0
+    max_rank = 0
+    dtype_bits = 0
+    dtype_names: set[str] = set()
+
+    for aval in (*all_input_avals, *out_avals):
+        b = _aval_bytes(aval)
+        if b > max_tensor_bytes:
+            max_tensor_bytes = b
+        r = len(aval.shape)
+        if r > max_rank:
+            max_rank = r
+        bits = _aval_dtype_bits(aval)
+        if bits > dtype_bits:
+            dtype_bits = bits
+        dtype_names.add(str(aval.dtype))
+
     for eqn in jaxpr.eqns:
         for outvar in eqn.outvars:
-            all_avals.append(outvar.aval)
+            aval = outvar.aval
+            b = _aval_bytes(aval)
             if id(outvar) not in output_ids:
-                intermediate_bytes += _aval_bytes(outvar.aval)
+                intermediate_bytes += b
+            if b > max_tensor_bytes:
+                max_tensor_bytes = b
+            r = len(aval.shape)
+            if r > max_rank:
+                max_rank = r
+            bits = _aval_dtype_bits(aval)
+            if bits > dtype_bits:
+                dtype_bits = bits
+            dtype_names.add(str(aval.dtype))
 
     num_equations, counts, flops_proxy, max_inline_bytes = _body_counts(jaxpr)
-    max_tensor_bytes = max(
-        (*(_aval_bytes(aval) for aval in all_avals), max_inline_bytes),
-        default=0,
-    )
+    if max_inline_bytes > max_tensor_bytes:
+        max_tensor_bytes = max_inline_bytes
     dependence = _dependence_features(jaxpr)
-    dtypes = sorted({str(aval.dtype) for aval in all_avals})
-    dtype_bits = max((_aval_dtype_bits(aval) for aval in all_avals), default=0)
+    dtypes = sorted(dtype_names)
     remainder = trip_count % factor
     bytes_moved_proxy = input_bytes + output_bytes + intermediate_bytes
     body_hash = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
@@ -648,7 +687,7 @@ def extract_features(
         "input_elements": int(input_elements),
         "output_elements": int(output_elements),
         "carry_elements": int(carry_elements),
-        "max_rank": int(max((len(aval.shape) for aval in all_avals), default=0)),
+        "max_rank": int(max_rank),
         "carry_shapes": _json_shapes(state_carry_avals),
         "const_shapes": _json_shapes(const_avals),
         "input_shapes": _json_shapes(all_input_avals),

@@ -253,6 +253,114 @@ class HorizonPolicy:
 
 
 @dataclass(frozen=True)
+class RiskAwarePolicy:
+    """Horizon-agnostic expected-utility policy with quantile & classifier risk gates.
+
+    Optimizes predicted end-to-end runtime `cold_ms + decision_ms + model_load_ms +
+    (R - 1) * risk_adjusted_warm_ms` across unroll candidates under cold budget `B`,
+    while rejecting candidates whose upper-quantile warm ratio or predicted regression
+    probability exceeds calibrated thresholds, and bypassing small-carry loops
+    below `small_min_calls` before tracing or loading.
+    """
+
+    decision_ms: float = 1.2
+    model_load_ms: float = 0.0
+    cold_margin: float = 1.02
+    q80_weight: float = 0.40
+    harm_penalty: float = 0.25
+    rel_margin: float = 0.04
+    q80_gate: float = -0.036
+    harm_gate: float = 0.35
+    min_calls: int = 2
+    small_min_calls: int = 800
+    large_carry_bytes: int = 2048
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.min_calls, int) or isinstance(self.min_calls, bool) or self.min_calls < 2:
+            raise ValueError("min_calls must be an integer >= 2")
+        if (
+            not isinstance(self.small_min_calls, int)
+            or isinstance(self.small_min_calls, bool)
+            or self.small_min_calls < self.min_calls
+        ):
+            raise ValueError("small_min_calls must be an integer >= min_calls")
+        if (
+            not isinstance(self.large_carry_bytes, int)
+            or isinstance(self.large_carry_bytes, bool)
+            or self.large_carry_bytes < 0
+        ):
+            raise ValueError("large_carry_bytes must be a non-negative integer")
+        nonneg = (
+            self.decision_ms, self.model_load_ms, self.harm_penalty,
+            self.rel_margin, self.harm_gate,
+        )
+        if any(not math.isfinite(v) or v < 0 for v in nonneg):
+            raise ValueError("policy costs, penalties, and harm thresholds must be finite and non-negative")
+        if not math.isfinite(self.cold_margin) or self.cold_margin < 1.0:
+            raise ValueError("cold_margin must be >= 1.0")
+        if not math.isfinite(self.q80_weight) or not 0.0 <= self.q80_weight <= 1.0:
+            raise ValueError("q80_weight must be within [0, 1]")
+        if not math.isfinite(self.q80_gate):
+            raise ValueError("q80_gate must be finite")
+
+    def needs_forecast(self, R: int, carry: Any = None) -> bool:
+        """Return whether expected payoff justifies cold trace/load overhead for `carry` at `R` calls."""
+        if R < self.min_calls:
+            return False
+        if R >= self.small_min_calls or carry is None:
+            return True
+        carry_bytes = 0
+        for leaf in jax.tree.leaves(carry):
+            try:
+                aval = jax.typeof(leaf)
+            except TypeError:
+                continue
+            carry_bytes += aval.size * aval.dtype.itemsize
+        return carry_bytes >= self.large_carry_bytes
+
+    def choose(self, predictions: Mapping[int, LogCosts] | None, *,
+               B: float | None = None, R: int = 1) -> int:
+        B, R = _context(B, R)
+        costs = _usable_costs(predictions) if self.needs_forecast(R, None) else None
+        if costs is None:
+            return 1
+        available_cold = math.inf if B is None else B - self.decision_ms
+        if available_cold <= 0:
+            return 1
+        pred1 = predictions[1]
+        base_cold, base_warm_us = costs[1]
+        setup_overhead = self.decision_ms + self.model_load_ms
+        best_factor = 1
+        best_score = base_cold + (R - 1) * base_warm_us / 1_000
+        for factor in FACTORS[1:]:
+            pred = predictions[factor]
+            cold_ms, _ = costs[factor]
+            if B is not None and cold_ms * self.cold_margin > available_cold:
+                continue
+            log_wr = pred.log_warm_us - pred1.log_warm_us
+            q80_raw = getattr(pred, "log_wr_q80", log_wr)
+            q80 = log_wr if not isinstance(q80_raw, (int, float)) or math.isnan(q80_raw) else float(q80_raw)
+            ph_raw = getattr(pred, "p_harm", 0.0)
+            p_harm = 0.0 if not isinstance(ph_raw, (int, float)) or math.isnan(ph_raw) else float(ph_raw)
+            if not (math.isfinite(q80) and math.isfinite(p_harm)):
+                continue
+            if q80 > self.q80_gate or p_harm > self.harm_gate:
+                continue
+            r_eff = (
+                (1.0 - self.q80_weight) * log_wr
+                + self.q80_weight * q80
+                + self.harm_penalty * p_harm
+                + self.rel_margin
+            )
+            if r_eff >= 0.0:
+                continue
+            score = cold_ms + setup_overhead + (R - 1) * (base_warm_us * math.exp(r_eff)) / 1_000
+            if score < best_score:
+                best_factor, best_score = factor, score
+        return best_factor
+
+
+@dataclass(frozen=True)
 class LoopSignature:
     body_hash: str
     trip_count: int
@@ -361,7 +469,7 @@ class DecisionEngine:
 
     def __init__(
         self, model: CostModel | None = None, cache: DecisionCache | None = None, *,
-        payoff: PayoffPolicy | SavingsPolicy | HorizonPolicy | None = None,
+        payoff: PayoffPolicy | SavingsPolicy | HorizonPolicy | RiskAwarePolicy | None = None,
         model_loader: Callable[[], CostModel] | None = None,
     ) -> None:
         if (model is None) == (model_loader is None):
@@ -383,23 +491,41 @@ class DecisionEngine:
                     self._model_loader = None
         return self.model
 
+    def can_bypass(
+        self, *, R: int = 100, throughput_only: bool = False,
+        B: float | None = None, fori_carry: Any = None,
+    ) -> bool:
+        """Return whether decide() can safely return factor 1 without tracing or loading."""
+        B, R = _context(B, R)
+        payoff = None if throughput_only else self.payoff
+        if payoff is None:
+            return False
+        if R <= 1:
+            return True
+        if isinstance(payoff, (HorizonPolicy, RiskAwarePolicy)) and not payoff.needs_forecast(R, fori_carry):
+            return True
+        return B is not None and B <= payoff.decision_ms
+
     def decide(
         self, fn: Callable[..., Any] | None = None, args: Sequence[Any] = (), *,
         trip_count: int, loop_kind: str | None = None, B: float | None = None,
         R: int = 100, throughput_only: bool = False, backend: str | None = None,
         signature: LoopSignature | None = None, fori_carry: Any = None,
+        closed_jaxpr: Any = None,
     ) -> Decision:
         """Reuse a trusted signature from the same loop and abstract argument types.
 
-        With no signature, trace the supplied function to derive one. On a
-        known-signature cache miss, use the function to recompute the decision.
-        The wrapper can supply its initial carry for the horizon policy's cheap
-        shape check before deferred loading or feature extraction.
+        With no signature, trace the supplied function (or inspect `closed_jaxpr`)
+        to derive one. On a known-signature cache miss, recompute the decision.
+        The wrapper can supply its initial carry for horizon policy checks
+        before deferred loading or feature extraction.
         """
         B, R = _context(B, R)
         payoff = None if throughput_only else self.payoff
-        if payoff is not None and (R <= 1 or (isinstance(payoff, HorizonPolicy)
-                                              and not payoff.needs_forecast(R, fori_carry))):
+        if payoff is not None and (
+            R <= 1
+            or (isinstance(payoff, (HorizonPolicy, RiskAwarePolicy)) and not payoff.needs_forecast(R, fori_carry))
+        ):
             return Decision(1, fallback_reason="insufficient_calls")
         if payoff is not None and B is not None and B <= payoff.decision_ms:
             return Decision(1, fallback_reason="insufficient_budget")
@@ -423,8 +549,11 @@ class DecisionEngine:
             if cached is not None:
                 return Decision(cached, signature, cache_hit=True)
         try:
+            extract_fn = None if closed_jaxpr is not None else fn
+            extract_args = () if closed_jaxpr is not None else args
             features = extract_features(
-                fn, args, trip_count=trip_count, factor=1, loop_kind=loop_kind, backend=backend,
+                extract_fn, extract_args, trip_count=trip_count, factor=1,
+                loop_kind=loop_kind, backend=backend, closed_jaxpr=closed_jaxpr,
                 feature_block=getattr(model, "loop_features", None),
             )
         except Exception:

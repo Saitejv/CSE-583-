@@ -43,6 +43,14 @@ class LogCosts:
         return math.exp(self.log_cold_ms), math.exp(self.log_warm_us)
 
 
+@dataclass(frozen=True)
+class RiskLogCosts(LogCosts):
+    """Natural-log cost forecast with tail-risk quantile and harm probability."""
+
+    log_wr_q80: float = math.nan
+    p_harm: float = math.nan
+
+
 def read_rows(path: Path, *, split: str) -> list[Row]:
     """Read one frozen partition and verify the CSV split tags against family."""
     metadata_path = path.with_suffix(".meta.json")

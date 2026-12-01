@@ -1,0 +1,801 @@
+"""Compact compiler-grounded CPU predictor and risk-aware fori_loop engine."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from jax_unroll.features import LoopBody, _as_jaxpr, _aval_bytes, _aval_elements
+from jax_unroll.model import RiskLogCosts
+from jax_unroll.schema import FACTORS, FEATURE_VERSION
+from jax_unroll.selector import DecisionEngine, RiskAwarePolicy
+from jax_unroll.static_indices import index_features
+from jax_unroll.static_structure import structure_features
+
+__all__ = [
+    "COST_AWARE_MODEL_VERSION",
+    "CostAwareForiPredictor",
+    "cost_aware_engine",
+    "export_cost_aware_model",
+    "rich_fori_features",
+]
+
+COST_AWARE_MODEL_VERSION = "cost-aware-fori-cpu-v1"
+DATA_PATH = Path(__file__).with_name("data") / "cost_aware_cpu.npz"
+
+_HEAVY_TRANSCENDENTAL = frozenset({
+    "sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos", "atan", "atan2",
+    "asinh", "acosh", "atanh", "exp", "expm1", "log", "log1p", "sqrt", "rsqrt",
+    "cbrt", "pow", "erf", "erfc", "erf_inv", "lgamma", "digamma", "bessel_i0e",
+    "bessel_i1e", "betainc", "igamma", "igammac", "logistic", "softplus",
+})
+_MEDIUM_ARITH = frozenset({"div", "rem", "integer_pow", "population_count"})
+_CHEAP_FLOAT_ARITH = frozenset({
+    "add", "sub", "mul", "neg", "abs", "min", "max", "clamp",
+    "square", "relu", "floor", "ceil", "round", "sign", "reciprocal",
+})
+_CMP_SELECT = frozenset({"eq", "ne", "lt", "le", "gt", "ge", "select", "select_n"})
+_BITWISE = frozenset({
+    "and", "or", "xor", "not",
+    "shift_left", "shift_right_arithmetic", "shift_right_logical",
+})
+_SHAPE_MOVE = frozenset({
+    "broadcast_in_dim", "reshape", "transpose", "squeeze",
+    "rev", "pad", "concatenate", "slice", "copy",
+})
+_SEQ_INDEX = frozenset({"dynamic_slice", "dynamic_slice_in_dim", "static_index_in_dim", "index_in_dim"})
+_MUTATE_INDEX = frozenset({"dynamic_update_slice", "dynamic_update_slice_in_dim", "scatter"})
+_RAND_GATHER = frozenset({"gather", "dynamic_index_in_dim"})
+
+_LOG_COLS: tuple[str, ...] = (
+    "trip_count", "num_consts", "num_carry", "num_loop_carried", "num_xs",
+    "num_invars", "num_outvars", "num_equations", "eq_elementwise", "eq_dot",
+    "eq_reduce", "eq_gather_scatter", "eq_convert", "eq_other",
+    "carry_bytes", "xs_bytes", "const_bytes", "input_bytes", "output_bytes",
+    "intermediate_bytes", "max_tensor_bytes", "bytes_moved_proxy",
+    "input_elements", "output_elements", "carry_elements", "max_rank",
+    "longest_path", "max_out_degree", "num_feed_forward_values", "flops_proxy",
+    "slice_count", "concatenate_count", "carry_slice_count", "carry_slice_bytes",
+    "carry_concatenate_count", "carry_updated_bytes", "carry_dependency_bytes",
+    "carry_dependency_pairs", "carry_to_carry_max_depth", "structural_opaque_count",
+    "index_gather_count", "index_scatter_count", "index_scatter_add_count",
+    "index_scatter_min_count", "index_scatter_other_count",
+    "index_from_constant", "index_from_counter", "index_from_scanned",
+    "index_from_carry", "index_from_unknown", "index_mixed_sources_count",
+    "n_transcendental", "transcendental_elems", "max_transcendental_elems",
+    "scalar_trans_count", "vec_trans_count",
+    "n_div_rem", "scalar_div_rem", "vec_div_rem", "div_rem_elems",
+    "n_popcnt", "popcnt_elems",
+    "n_cheap_arith", "n_cmp_select", "n_bitwise", "n_shape_move",
+    "n_seq_index", "n_mutate_index", "n_rand_gather", "n_broadcast",
+    "n_reshape_transpose", "n_cond_nested", "n_jit_calls", "max_jit_depth",
+    "top_slice_count", "top_concat_count", "jit_slice_count", "jit_concat_count",
+    "n_roll_like_jits", "n_remainder_jits", "n_dyn_slice_carry", "n_dyn_update_carry",
+    "n_gather_stream", "n_gather_table", "dot_elems", "reduce_elems", "n_unique_prims",
+    "max_op_elems", "total_op_elems", "total_op_bytes",
+    "scalar_eqns", "vec_eqns", "vec_arith_elems", "stream_slice_elems",
+    "n_select_scalar", "n_select_vec", "carry_max_elems", "max_carry_array_bytes",
+    "nonscalar_carry_bytes", "num_nonscalar_carries", "num_scalar_carries",
+    "last_dim_max", "last_dim_min", "const_scalar_count", "const_array_count", "max_const_lead_dim",
+)
+
+_RAW_COLS: tuple[str, ...] = (
+    "dependence_density", "carry_min_rank", "carry_max_rank",
+    "carry_has_2d", "carry_all_scalar", "const_max_rank",
+    "n_carry_dtypes_float", "n_carry_dtypes_int", "n_carry_dtypes_bool", "n_carry_dtypes_uint",
+)
+
+_FOREST_NAMES: tuple[str, ...] = (
+    "cold_hgb", "cold_et",
+    "w1_hgb", "w1_et",
+    "wr_hgb", "wr_et",
+    "q80_hgb", "harm_hgb",
+)
+
+
+def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
+    """Extract compiler-grounded structural, indexing, and XLA cost features from a loop body."""
+    base_struct = structure_features(loop)
+    base_idx = index_features(loop)
+    jaxpr = loop.jaxpr
+
+    carry_start = loop.num_consts + int(loop.loop_kind == "fori_loop" and loop.num_carry > 0)
+    carry_stop = loop.num_consts + loop.num_carry
+    carry_var_ids = {id(v) for v in jaxpr.invars[carry_start:carry_stop]}
+    const_var_ids = {id(v) for v in jaxpr.invars[:loop.num_consts]}
+
+    carry_avals = [v.aval for v in jaxpr.invars[carry_start:carry_stop]]
+    const_avals = [v.aval for v in jaxpr.invars[:loop.num_consts]]
+    xs_avals = [v.aval for v in jaxpr.invars[carry_stop:]]
+
+    carry_ranks = [len(a.shape) for a in carry_avals]
+    carry_elems = [_aval_elements(a) for a in carry_avals]
+    carry_byte_list = [_aval_bytes(a) for a in carry_avals]
+    last_dims = [a.shape[-1] for a in carry_avals if len(a.shape) > 0]
+    const_array_shapes = [a.shape for a in const_avals if len(a.shape) > 0]
+
+    counts: dict[str, int] = {
+        "n_transcendental": 0, "transcendental_elems": 0, "max_transcendental_elems": 0,
+        "scalar_trans_count": 0, "vec_trans_count": 0,
+        "n_div_rem": 0, "scalar_div_rem": 0, "vec_div_rem": 0, "div_rem_elems": 0,
+        "n_popcnt": 0, "popcnt_elems": 0,
+        "n_cheap_arith": 0, "n_cmp_select": 0, "n_bitwise": 0,
+        "n_shape_move": 0, "n_seq_index": 0, "n_mutate_index": 0, "n_rand_gather": 0,
+        "n_broadcast": 0, "n_reshape_transpose": 0, "n_cond_nested": 0,
+        "n_jit_calls": 0, "max_jit_depth": 0,
+        "top_slice_count": 0, "top_concat_count": 0,
+        "jit_slice_count": 0, "jit_concat_count": 0,
+        "n_roll_like_jits": 0, "n_remainder_jits": 0,
+        "n_dyn_slice_carry": 0, "n_dyn_update_carry": 0,
+        "n_gather_stream": 0, "n_gather_table": 0,
+        "max_op_elems": 0, "total_op_elems": 0, "total_op_bytes": 0,
+        "scalar_eqns": 0, "vec_eqns": 0,
+        "vec_arith_elems": 0, "stream_slice_elems": 0,
+        "n_select_scalar": 0, "n_select_vec": 0,
+        "dot_elems": 0, "reduce_elems": 0,
+        "n_unique_prims": 0,
+    }
+    prims_seen: set[str] = set()
+
+    def walk(eqns: Sequence[Any], depth: int = 0) -> None:
+        if depth > counts["max_jit_depth"]:
+            counts["max_jit_depth"] = depth
+        for eqn in eqns:
+            p = eqn.primitive.name
+            if p in ("jit", "pjit") and "jaxpr" in eqn.params:
+                counts["n_jit_calls"] += 1
+                sub = _as_jaxpr(eqn.params["jaxpr"])
+                if str(eqn.params.get("name", "")) == "remainder":
+                    counts["n_remainder_jits"] += 1
+                sub_prims = [se.primitive.name for se in sub.eqns]
+                if sub_prims.count("slice") == 2 and sub_prims.count("concatenate") == 1:
+                    counts["n_roll_like_jits"] += 1
+                walk(sub.eqns, depth + 1)
+                continue
+            prims_seen.add(p)
+            if p in ("cond", "while", "scan"):
+                counts["n_cond_nested"] += 1
+            out_elems = sum(_aval_elements(v.aval) for v in eqn.outvars)
+            out_bytes = sum(_aval_bytes(v.aval) for v in eqn.outvars)
+            if out_elems > counts["max_op_elems"]:
+                counts["max_op_elems"] = out_elems
+            counts["total_op_elems"] += out_elems
+            counts["total_op_bytes"] += out_bytes
+            if out_elems <= 1:
+                counts["scalar_eqns"] += 1
+            else:
+                counts["vec_eqns"] += 1
+
+            if p == "slice":
+                counts["top_slice_count" if depth == 0 else "jit_slice_count"] += 1
+            elif p == "concatenate":
+                counts["top_concat_count" if depth == 0 else "jit_concat_count"] += 1
+
+            if p in _HEAVY_TRANSCENDENTAL:
+                counts["n_transcendental"] += 1
+                counts["transcendental_elems"] += out_elems
+                if out_elems > counts["max_transcendental_elems"]:
+                    counts["max_transcendental_elems"] = out_elems
+                counts["scalar_trans_count" if out_elems <= 1 else "vec_trans_count"] += 1
+            elif p in _MEDIUM_ARITH:
+                counts["n_div_rem"] += 1
+                counts["div_rem_elems"] += out_elems
+                counts["scalar_div_rem" if out_elems <= 1 else "vec_div_rem"] += 1
+                if p == "population_count":
+                    counts["n_popcnt"] += 1
+                    counts["popcnt_elems"] += out_elems
+            elif p in _CHEAP_FLOAT_ARITH:
+                counts["n_cheap_arith"] += 1
+                if out_elems > 1:
+                    counts["vec_arith_elems"] += out_elems
+            elif p in _CMP_SELECT:
+                counts["n_cmp_select"] += 1
+                counts["n_select_scalar" if out_elems <= 1 else "n_select_vec"] += 1
+            elif p in _BITWISE:
+                counts["n_bitwise"] += 1
+            elif p in _SEQ_INDEX:
+                counts["n_seq_index"] += 1
+                counts["stream_slice_elems"] += out_elems
+                if eqn.invars and id(eqn.invars[0]) in carry_var_ids:
+                    counts["n_dyn_slice_carry"] += 1
+            elif p in _MUTATE_INDEX:
+                counts["n_mutate_index"] += 1
+                if eqn.invars and id(eqn.invars[0]) in carry_var_ids:
+                    counts["n_dyn_update_carry"] += 1
+            elif p in _RAND_GATHER:
+                counts["n_rand_gather"] += 1
+                if eqn.invars and id(eqn.invars[0]) in const_var_ids and eqn.invars[0].aval.shape:
+                    counts["n_gather_stream"] += 1
+                else:
+                    counts["n_gather_table"] += 1
+            elif p in ("dot", "dot_general"):
+                counts["dot_elems"] += out_elems
+            elif p.startswith("reduce_") or p in ("argmax", "argmin"):
+                counts["reduce_elems"] += sum(_aval_elements(v.aval) for v in eqn.invars)
+            elif p in _SHAPE_MOVE:
+                counts["n_shape_move"] += 1
+                if p == "broadcast_in_dim":
+                    counts["n_broadcast"] += 1
+                elif p in ("reshape", "transpose", "squeeze", "rev", "pad"):
+                    counts["n_reshape_transpose"] += 1
+
+    walk(jaxpr.eqns, 0)
+    counts["n_unique_prims"] = len(prims_seen)
+
+    return {
+        **base_struct,
+        **base_idx,
+        **counts,
+        "n_carry_dtypes_float": sum(1 for a in carry_avals if "float" in str(a.dtype)),
+        "n_carry_dtypes_int": sum(1 for a in carry_avals if "int" in str(a.dtype) and "uint" not in str(a.dtype)),
+        "n_carry_dtypes_bool": sum(1 for a in carry_avals if "bool" in str(a.dtype)),
+        "n_carry_dtypes_uint": sum(1 for a in carry_avals if "uint" in str(a.dtype)),
+        "carry_min_rank": min(carry_ranks, default=0),
+        "carry_max_rank": max(carry_ranks, default=0),
+        "carry_has_2d": int(any(r >= 2 for r in carry_ranks)),
+        "carry_all_scalar": int(all(r == 0 for r in carry_ranks)),
+        "carry_max_elems": max(carry_elems, default=0),
+        "max_carry_array_bytes": max(carry_byte_list, default=0),
+        "nonscalar_carry_bytes": sum(b for r, b in zip(carry_ranks, carry_byte_list) if r > 0),
+        "num_nonscalar_carries": sum(1 for r in carry_ranks if r > 0),
+        "num_scalar_carries": sum(1 for r in carry_ranks if r == 0),
+        "last_dim_max": max(last_dims, default=0),
+        "last_dim_min": min(last_dims, default=0),
+        "const_scalar_count": sum(1 for a in const_avals if len(a.shape) == 0),
+        "const_array_count": len(const_array_shapes),
+        "const_max_rank": max((len(s) for s in const_array_shapes), default=0),
+        "max_const_lead_dim": max((s[0] for s in const_array_shapes), default=0),
+        "num_xs_arrays": len(xs_avals),
+    }
+
+
+def _ratio_block(
+    *,
+    neq: np.ndarray,
+    cbytes: np.ndarray,
+    bmov: np.ndarray,
+    trip: np.ndarray,
+    cs: np.ndarray,
+    ccat: np.ndarray,
+    max_cb: np.ndarray,
+    const_b: np.ndarray,
+    stream_elems: np.ndarray,
+    tr_elems: np.ndarray,
+    n_tr: np.ndarray,
+    flops: np.ndarray,
+    div_elems: np.ndarray,
+    max_tr: np.ndarray,
+    dot: np.ndarray,
+    red: np.ndarray,
+    ig: np.ndarray,
+    isc: np.ndarray,
+    isa: np.ndarray,
+    n_trans: np.ndarray,
+    n_cheap: np.ndarray,
+    n_cmp: np.ndarray,
+    n_bit: np.ndarray,
+    n_mut: np.ndarray,
+    n_rgath: np.ndarray,
+    n_seq: np.ndarray,
+    vdiv: np.ndarray,
+    sdiv: np.ndarray,
+    nbcast: np.ndarray,
+    seqns: np.ndarray,
+    nsel_v: np.ndarray,
+    n_roll: np.ndarray,
+    n_dsc: np.ndarray,
+    ldmax: np.ndarray,
+    mcldim: np.ndarray,
+    csl_bytes: np.ndarray,
+    total_elems: np.ndarray,
+    vec_arith: np.ndarray,
+    cupd: np.ndarray,
+    cdep: np.ndarray,
+    cdepth: np.ndarray,
+    lpath: np.ndarray,
+    top_bytes: np.ndarray,
+    celems: np.ndarray,
+) -> np.ndarray:
+    wflops = flops + 20.0 * tr_elems + 8.0 * div_elems
+    return np.column_stack([
+        n_trans / neq,
+        tr_elems / n_tr,
+        np.log1p(tr_elems / n_tr),
+        (max_tr >= 16).astype(float),
+        ((max_tr >= 32) & (dot == 0) & (red == 0)).astype(float),
+        (n_cheap + n_cmp + n_bit) / neq,
+        (n_mut + n_rgath + cs + ccat) / neq,
+        (dot + red) / neq,
+        n_seq / neq,
+        vdiv / neq,
+        sdiv / neq,
+        nbcast / neq,
+        seqns / neq,
+        nsel_v / neq,
+        ((cs > 0) & (ccat == 0)).astype(float),
+        ((cs >= 2) & (ccat >= 1)).astype(float),
+        ((cs >= 2 * np.maximum(1.0, ccat)) & (ccat >= 1)).astype(float),
+        (n_roll > 0).astype(float),
+        (n_dsc > 0).astype(float),
+        (cbytes <= 256).astype(float),
+        (cbytes <= 64).astype(float),
+        np.log1p(cbytes / 16.0),
+        (ldmax % 4 == 0).astype(float),
+        ((n_seq > 0) & (ig == 0) & (isc == 0) & (isa == 0) & (dot == 0) & (red == 0) & (cs == 0) & (max_tr < 16)).astype(float),
+        (mcldim == trip).astype(float),
+        np.log1p(csl_bytes / max_cb),
+        np.log1p(tr_elems / cbytes),
+        np.log1p(wflops / neq),
+        np.log1p(wflops / bmov),
+        np.log1p(wflops / cbytes),
+        np.log1p(wflops),
+        np.log1p(trip * wflops),
+        np.log1p(trip * total_elems),
+        np.log1p(trip * bmov),
+        np.log1p((const_b / trip) / cbytes),
+        np.log1p(vec_arith / stream_elems),
+        cupd / cbytes,
+        cdep / cbytes,
+        cdepth / lpath,
+        top_bytes / bmov,
+        (trip % 8) / 8.0,
+        (trip % 4) / 4.0,
+        (trip % 2),
+        np.log1p(celems / neq),
+    ])
+
+
+def frame_to_matrix(frame: Any) -> np.ndarray:
+    """Convert a DataFrame of base + rich_fori_features rows into the dense model matrix."""
+    col = lambda name: frame[name].to_numpy(dtype=float)
+    neq = np.maximum(1.0, col("num_equations"))
+    cbytes = np.maximum(1.0, col("carry_bytes"))
+    bmov = np.maximum(1.0, col("bytes_moved_proxy"))
+    trip = col("trip_count")
+    x_log = np.log1p(np.clip(frame[list(_LOG_COLS)].to_numpy(dtype=float), 0.0, None))
+    x_raw = frame[list(_RAW_COLS)].to_numpy(dtype=float)
+    ratios = _ratio_block(
+        neq=neq, cbytes=cbytes, bmov=bmov, trip=trip,
+        cs=col("carry_slice_count"), ccat=col("carry_concatenate_count"),
+        max_cb=np.maximum(1.0, col("max_carry_array_bytes")), const_b=col("const_bytes"),
+        stream_elems=np.maximum(1.0, col("stream_slice_elems")),
+        tr_elems=col("transcendental_elems"), n_tr=np.maximum(1.0, col("n_transcendental")),
+        flops=col("flops_proxy"), div_elems=col("div_rem_elems"),
+        max_tr=col("max_transcendental_elems"), dot=col("eq_dot"), red=col("eq_reduce"),
+        ig=col("index_gather_count"), isc=col("index_scatter_count"), isa=col("index_scatter_add_count"),
+        n_trans=col("n_transcendental"), n_cheap=col("n_cheap_arith"), n_cmp=col("n_cmp_select"),
+        n_bit=col("n_bitwise"), n_mut=col("n_mutate_index"), n_rgath=col("n_rand_gather"),
+        n_seq=col("n_seq_index"), vdiv=col("vec_div_rem"), sdiv=col("scalar_div_rem"),
+        nbcast=col("n_broadcast"), seqns=col("scalar_eqns"), nsel_v=col("n_select_vec"),
+        n_roll=col("n_roll_like_jits"), n_dsc=col("n_dyn_slice_carry"),
+        ldmax=col("last_dim_max"), mcldim=col("max_const_lead_dim"),
+        csl_bytes=col("carry_slice_bytes"), total_elems=col("total_op_elems"),
+        vec_arith=col("vec_arith_elems"), cupd=col("carry_updated_bytes"),
+        cdep=col("carry_dependency_bytes"), cdepth=col("carry_to_carry_max_depth"),
+        lpath=np.maximum(1.0, col("longest_path")), top_bytes=col("total_op_bytes"),
+        celems=col("carry_elements"),
+    )
+    return np.nan_to_num(np.column_stack([x_log, x_raw, ratios]), nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
+    """Convert one feature mapping into a 1D float64 vector matching `frame_to_matrix`."""
+    g = lambda k: np.array([float(row[k])], dtype=float)
+    x_log = np.log1p(np.clip(np.array([float(row[c]) for c in _LOG_COLS], dtype=float), 0.0, None))
+    x_raw = np.array([float(row[c]) for c in _RAW_COLS], dtype=float)
+    ratios = _ratio_block(
+        neq=np.maximum(1.0, g("num_equations")), cbytes=np.maximum(1.0, g("carry_bytes")),
+        bmov=np.maximum(1.0, g("bytes_moved_proxy")), trip=g("trip_count"),
+        cs=g("carry_slice_count"), ccat=g("carry_concatenate_count"),
+        max_cb=np.maximum(1.0, g("max_carry_array_bytes")), const_b=g("const_bytes"),
+        stream_elems=np.maximum(1.0, g("stream_slice_elems")),
+        tr_elems=g("transcendental_elems"), n_tr=np.maximum(1.0, g("n_transcendental")),
+        flops=g("flops_proxy"), div_elems=g("div_rem_elems"),
+        max_tr=g("max_transcendental_elems"), dot=g("eq_dot"), red=g("eq_reduce"),
+        ig=g("index_gather_count"), isc=g("index_scatter_count"), isa=g("index_scatter_add_count"),
+        n_trans=g("n_transcendental"), n_cheap=g("n_cheap_arith"), n_cmp=g("n_cmp_select"),
+        n_bit=g("n_bitwise"), n_mut=g("n_mutate_index"), n_rgath=g("n_rand_gather"),
+        n_seq=g("n_seq_index"), vdiv=g("vec_div_rem"), sdiv=g("scalar_div_rem"),
+        nbcast=g("n_broadcast"), seqns=g("scalar_eqns"), nsel_v=g("n_select_vec"),
+        n_roll=g("n_roll_like_jits"), n_dsc=g("n_dyn_slice_carry"),
+        ldmax=g("last_dim_max"), mcldim=g("max_const_lead_dim"),
+        csl_bytes=g("carry_slice_bytes"), total_elems=g("total_op_elems"),
+        vec_arith=g("vec_arith_elems"), cupd=g("carry_updated_bytes"),
+        cdep=g("carry_dependency_bytes"), cdepth=g("carry_to_carry_max_depth"),
+        lpath=np.maximum(1.0, g("longest_path")), top_bytes=g("total_op_bytes"),
+        celems=g("carry_elements"),
+    )[0]
+    return np.nan_to_num(np.concatenate([x_log, x_raw, ratios]), nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def stack_factor_rows(X: np.ndarray, row_or_frame: Any, factors: Sequence[int]) -> np.ndarray:
+    """Append candidate unroll-factor and interaction columns to dense row(s) X."""
+    single = X.ndim == 1
+    X2 = X[None, :] if single else X
+    if single:
+        trip = np.array([float(row_or_frame["trip_count"])])
+        eq = np.array([float(row_or_frame["num_equations"])])
+        ib = np.array([float(row_or_frame["intermediate_bytes"])])
+        cs = np.array([float(row_or_frame["carry_slice_count"])])
+        ccat = np.array([float(row_or_frame["carry_concatenate_count"])])
+        max_tr = np.array([float(row_or_frame["max_transcendental_elems"])])
+        gstream = np.array([float(row_or_frame["n_gather_stream"] > 0)])
+        seq_clean = np.array([float(
+            row_or_frame["n_seq_index"] > 0
+            and row_or_frame["index_gather_count"] == 0
+            and row_or_frame["eq_dot"] == 0
+            and row_or_frame["carry_slice_count"] == 0
+        )])
+    else:
+        col = lambda k: row_or_frame[k].to_numpy(dtype=float)
+        trip, eq, ib = col("trip_count"), col("num_equations"), col("intermediate_bytes")
+        cs, ccat = col("carry_slice_count"), col("carry_concatenate_count")
+        max_tr = col("max_transcendental_elems")
+        gstream = (col("n_gather_stream") > 0).astype(float)
+        seq_clean = (
+            (col("n_seq_index") > 0)
+            & (col("index_gather_count") == 0)
+            & (col("eq_dot") == 0)
+            & (cs == 0)
+        ).astype(float)
+    n = len(X2)
+    stencil = ((cs >= 2) & (ccat >= 1)).astype(float)
+    vec_trans = (max_tr >= 32).astype(float)
+    parts = []
+    for f in factors:
+        ff = float(f)
+        rem = trip % f
+        parts.append(np.column_stack([
+            X2,
+            np.full(n, ff),
+            np.full(n, math.log2(ff)),
+            (rem > 0).astype(float),
+            rem / ff,
+            np.log1p(trip // f),
+            np.log1p(eq * ff),
+            np.log1p(ib * ff),
+            ff * seq_clean,
+            ff * stencil,
+            ff * vec_trans,
+            ff * gstream,
+        ]))
+    return np.vstack(parts)
+
+
+def _finalize_branchless(
+    left: np.ndarray, right: np.ndarray, feat: np.ndarray, roots: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Rewrite leaf nodes as self-loops and return max root-to-leaf depth."""
+    leaf_ids = np.flatnonzero(feat < 0)
+    left = left.copy()
+    right = right.copy()
+    feat = feat.copy()
+    left[leaf_ids] = leaf_ids
+    right[leaf_ids] = leaf_ids
+    feat[leaf_ids] = 0
+
+    depth = 0
+    frontier = roots.tolist()
+    while frontier:
+        next_level: list[int] = []
+        for node in frontier:
+            if left[node] != node:  # not leaf self-loop -> internal
+                next_level.append(int(left[node]))
+                next_level.append(int(right[node]))
+        if not next_level:
+            break
+        depth += 1
+        frontier = next_level
+    return left, right, feat, depth
+
+
+class _PackedForest:
+    """Zero-dependency branchless vectorized evaluator for HistGBDT and ExtraTrees ensembles."""
+
+    __slots__ = ("left", "right", "feat", "thresh", "value", "roots", "base", "mode", "depth")
+
+    def __init__(
+        self,
+        *,
+        left: np.ndarray,
+        right: np.ndarray,
+        feat: np.ndarray,
+        thresh: np.ndarray,
+        value: np.ndarray,
+        roots: np.ndarray,
+        base: np.ndarray,
+        mode: str,
+        depth: int,
+    ) -> None:
+        self.left = left
+        self.right = right
+        self.feat = feat
+        self.thresh = thresh
+        self.value = value
+        self.roots = roots
+        self.base = base
+        self.mode = mode
+        self.depth = int(depth)
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        left, right, feat, thresh = self.left, self.right, self.feat, self.thresh
+        if X.ndim == 1:
+            idx = self.roots
+            for _ in range(self.depth):
+                idx = np.where(X[feat[idx]] <= thresh[idx], left[idx], right[idx])
+            leaf_vals = self.value[idx]  # (n_trees, n_outputs)
+            if self.mode == "sum":
+                return leaf_vals.sum(axis=0) + self.base
+            if self.mode == "sigmoid":
+                logit = float(leaf_vals[:, 0].sum() + self.base[0])
+                return np.array([1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, logit))))])
+            if self.mode == "mean":
+                return leaf_vals.mean(axis=0)
+            if self.mode == "median":
+                return np.median(leaf_vals, axis=0)
+            raise ValueError(f"unknown forest aggregation mode: {self.mode!r}")
+
+        n_rows, n_cols = X.shape
+        x_flat = np.ascontiguousarray(X).ravel()
+        row_off = (np.arange(n_rows, dtype=np.int32) * n_cols)[:, None]
+        idx = np.broadcast_to(self.roots, (n_rows, self.roots.shape[0])).copy()
+        for _ in range(self.depth):
+            idx = np.where(x_flat[row_off + feat[idx]] <= thresh[idx], left[idx], right[idx])
+        leaf_vals = self.value[idx]  # (n_rows, n_trees, n_outputs)
+        if self.mode == "sum":
+            return leaf_vals.sum(axis=1) + self.base
+        if self.mode == "sigmoid":
+            logits = leaf_vals[:, :, 0].sum(axis=1) + self.base[0]
+            return (1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0))))[:, None]
+        if self.mode == "mean":
+            return leaf_vals.mean(axis=1)
+        if self.mode == "median":
+            return np.median(leaf_vals, axis=1)
+        raise ValueError(f"unknown forest aggregation mode: {self.mode!r}")
+
+
+def _pack_hgb(model: Any, *, mode: str) -> dict[str, np.ndarray]:
+    lefts, rights, feats, threshs, values, roots = [], [], [], [], [], []
+    offset = 0
+    for (tp,) in model._predictors:
+        nodes = tp.nodes
+        is_leaf = nodes["is_leaf"].astype(bool)
+        lefts.append(np.where(is_leaf, -1, nodes["left"].astype(np.int32) + offset).astype(np.int32))
+        rights.append(np.where(is_leaf, -1, nodes["right"].astype(np.int32) + offset).astype(np.int32))
+        feats.append(np.where(is_leaf, -1, nodes["feature_idx"].astype(np.int16)).astype(np.int16))
+        threshs.append(nodes["num_threshold"].astype(np.float64))
+        values.append(nodes["value"].astype(np.float32)[:, None])
+        roots.append(offset)
+        offset += len(nodes)
+    roots_arr = np.asarray(roots, dtype=np.int32)
+    left, right, feat, depth = _finalize_branchless(
+        np.concatenate(lefts), np.concatenate(rights), np.concatenate(feats), roots_arr,
+    )
+    base = np.array([float(np.asarray(model._baseline_prediction).item())], dtype=np.float32)
+    return dict(
+        left=left, right=right, feat=feat,
+        thresh=np.concatenate(threshs),
+        value=np.vstack(values),
+        roots=roots_arr,
+        base=base,
+        mode=np.array(mode),
+        depth=np.array(depth, dtype=np.int32),
+    )
+
+
+def _pack_et(model: Any, *, mode: str) -> dict[str, np.ndarray]:
+    lefts, rights, feats, threshs, values, roots = [], [], [], [], [], []
+    offset = 0
+    for est in model.estimators_:
+        t = est.tree_
+        cl = t.children_left
+        cr = t.children_right
+        is_leaf = cl < 0
+        lefts.append(np.where(is_leaf, -1, cl + offset).astype(np.int32))
+        rights.append(np.where(is_leaf, -1, cr + offset).astype(np.int32))
+        feats.append(np.where(is_leaf, -1, t.feature).astype(np.int16))
+        threshs.append(t.threshold.astype(np.float64))
+        values.append(t.value.reshape(t.node_count, -1).astype(np.float32))
+        roots.append(offset)
+        offset += t.node_count
+    roots_arr = np.asarray(roots, dtype=np.int32)
+    left, right, feat, depth = _finalize_branchless(
+        np.concatenate(lefts), np.concatenate(rights), np.concatenate(feats), roots_arr,
+    )
+    return dict(
+        left=left, right=right, feat=feat,
+        thresh=np.concatenate(threshs),
+        value=np.vstack(values),
+        roots=roots_arr,
+        base=np.zeros((values[0].shape[1],), dtype=np.float32),
+        mode=np.array(mode),
+        depth=np.array(depth, dtype=np.int32),
+    )
+
+
+class CostAwareForiPredictor:
+    """Compact pure-NumPy predictor for end-to-end unroll selection on CPU."""
+
+    loop_features = staticmethod(rich_fori_features)
+
+    def __init__(
+        self,
+        *,
+        version: str,
+        backend: str,
+        feature_version: int,
+        jax_versions: tuple[str, str],
+        forests: dict[str, _PackedForest],
+    ) -> None:
+        self.version = version
+        self.backend = backend
+        self.feature_version = int(feature_version)
+        self.jax_versions = jax_versions
+        self.forests = forests
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> CostAwareForiPredictor:
+        resolved = DATA_PATH if path is None else Path(path)
+        with np.load(resolved, allow_pickle=False) as archive:
+            version = str(archive["version"].item())
+            backend = str(archive["backend"].item())
+            feature_version = int(archive["feature_version"].item())
+            jax_versions = (str(archive["jax_version"].item()), str(archive["jaxlib_version"].item()))
+            forests: dict[str, _PackedForest] = {}
+            for name in _FOREST_NAMES:
+                forests[name] = _PackedForest(
+                    left=archive[f"{name}_left"],
+                    right=archive[f"{name}_right"],
+                    feat=archive[f"{name}_feat"],
+                    thresh=archive[f"{name}_thresh"],
+                    value=archive[f"{name}_value"],
+                    roots=archive[f"{name}_roots"],
+                    base=archive[f"{name}_base"],
+                    mode=str(archive[f"{name}_mode"].item()),
+                    depth=int(archive[f"{name}_depth"].item()),
+                )
+        return cls(
+            version=version, backend=backend,
+            feature_version=feature_version, jax_versions=jax_versions, forests=forests,
+        )
+
+    def supports(self, row: Mapping[str, Any]) -> bool:
+        return (
+            row["backend"] == self.backend
+            and row["loop_kind"] == "fori_loop"
+            and row["loop_primitive"] == "scan"
+            and int(row["trip_count"]) >= 16
+        )
+
+    def predict_candidates(self, row: Mapping[str, Any]) -> dict[int, RiskLogCosts]:
+        x = row_to_array(row)
+        x4 = stack_factor_rows(x, row, FACTORS)
+        x3 = x4[1:]  # factors (2, 4, 8)
+
+        log_cold = (
+            0.55 * self.forests["cold_hgb"].predict(x4)[:, 0]
+            + 0.45 * self.forests["cold_et"].predict(x)
+        )
+        log_w1 = float(
+            0.55 * self.forests["w1_hgb"].predict(x)[0]
+            + 0.45 * self.forests["w1_et"].predict(x)[0]
+        )
+        log_wr = (
+            0.55 * self.forests["wr_hgb"].predict(x3)[:, 0]
+            + 0.45 * self.forests["wr_et"].predict(x)
+        )
+        q80 = self.forests["q80_hgb"].predict(x3)[:, 0]
+        p_harm = self.forests["harm_hgb"].predict(x3)[:, 0]
+
+        result: dict[int, RiskLogCosts] = {
+            1: RiskLogCosts(float(log_cold[0]), log_w1, log_wr_q80=0.0, p_harm=0.0),
+        }
+        for k, factor in enumerate(FACTORS[1:]):
+            result[factor] = RiskLogCosts(
+                float(log_cold[k + 1]),
+                log_w1 + float(log_wr[k]),
+                log_wr_q80=float(q80[k]),
+                p_harm=float(p_harm[k]),
+            )
+        return result
+
+
+def export_cost_aware_model(
+    frame: Any,
+    costs: np.ndarray,
+    output_path: Path | None = None,
+    *,
+    version: str = COST_AWARE_MODEL_VERSION,
+    backend: str = "cpu",
+    compressed: bool = False,
+) -> Path:
+    """Fit the cost-aware ensembles on `frame`/`costs` and export compact pure-NumPy weights."""
+    import jax
+    import jaxlib
+    from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+    X = frame_to_matrix(frame)
+    log_cold = np.log(costs[:, :, 0])
+    log_w1 = np.log(costs[:, 0, 1])
+    log_wr = np.log(costs[:, 1:, 1] / costs[:, :1, 1])
+
+    X4 = stack_factor_rows(X, frame, FACTORS)
+    yc = np.concatenate([log_cold[:, k] for k in range(4)])
+    X3 = stack_factor_rows(X, frame, FACTORS[1:])
+    yw = np.concatenate([log_wr[:, k] for k in range(3)])
+
+    cold_hgb = HistGradientBoostingRegressor(
+        loss="absolute_error", max_iter=250, learning_rate=0.05,
+        max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
+    ).fit(X4, yc)
+    cold_et = ExtraTreesRegressor(
+        n_estimators=60, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=-1,
+    ).fit(X, log_cold)
+
+    w1_hgb = HistGradientBoostingRegressor(
+        loss="absolute_error", max_iter=250, learning_rate=0.05,
+        max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
+    ).fit(X, log_w1)
+    w1_et = ExtraTreesRegressor(
+        n_estimators=60, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=-1,
+    ).fit(X, log_w1)
+
+    wr_hgb = HistGradientBoostingRegressor(
+        loss="absolute_error", max_iter=300, learning_rate=0.04,
+        max_leaf_nodes=31, max_depth=7, min_samples_leaf=8, l2_regularization=0.5, max_features=0.7, random_state=583,
+    ).fit(X3, yw)
+    wr_et = ExtraTreesRegressor(
+        n_estimators=60, max_depth=12, min_samples_leaf=3, max_features=0.5, random_state=583, n_jobs=-1,
+    ).fit(X, log_wr)
+
+    q80_hgb = HistGradientBoostingRegressor(
+        loss="quantile", quantile=0.80, max_iter=300, learning_rate=0.04,
+        max_leaf_nodes=31, max_depth=7, min_samples_leaf=10, l2_regularization=0.5, max_features=0.7, random_state=583,
+    ).fit(X3, yw)
+
+    harm_hgb = HistGradientBoostingClassifier(
+        max_iter=250, learning_rate=0.04, max_leaf_nodes=31, max_depth=7, min_samples_leaf=10,
+        l2_regularization=0.5, max_features=0.7, random_state=583,
+    ).fit(X3, (yw > math.log(1.02)).astype(int))
+
+    packed_forests = {
+        "cold_hgb": _pack_hgb(cold_hgb, mode="sum"),
+        "cold_et": _pack_et(cold_et, mode="mean"),
+        "w1_hgb": _pack_hgb(w1_hgb, mode="sum"),
+        "w1_et": _pack_et(w1_et, mode="mean"),
+        "wr_hgb": _pack_hgb(wr_hgb, mode="sum"),
+        "wr_et": _pack_et(wr_et, mode="median"),
+        "q80_hgb": _pack_hgb(q80_hgb, mode="sum"),
+        "harm_hgb": _pack_hgb(harm_hgb, mode="sigmoid"),
+    }
+
+    payload: dict[str, np.ndarray] = {
+        "version": np.array(version),
+        "backend": np.array(backend),
+        "feature_version": np.array(FEATURE_VERSION, dtype=np.int32),
+        "jax_version": np.array(jax.__version__),
+        "jaxlib_version": np.array(jaxlib.__version__),
+    }
+    for name, arrays in packed_forests.items():
+        for suffix, arr in arrays.items():
+            payload[f"{name}_{suffix}"] = arr
+
+    dest = DATA_PATH if output_path is None else Path(output_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    save_fn = np.savez_compressed if compressed else np.savez
+    save_fn(dest, **payload)
+    return dest
+
+
+def cost_aware_engine(
+    *,
+    model_path: Path | None = None,
+    payoff: RiskAwarePolicy | None = None,
+) -> DecisionEngine:
+    """Build the default cost- and risk-aware CPU unroll engine with deferred model loading."""
+    rule = RiskAwarePolicy() if payoff is None else payoff
+    path = DATA_PATH if model_path is None else Path(model_path)
+    return DecisionEngine(model_loader=lambda: CostAwareForiPredictor.load(path), payoff=rule)

@@ -8,9 +8,10 @@ from typing import Any, Callable
 import jax
 import jax.numpy as jnp
 from jax import errors, lax
+from jax.extend import core
 from jax.extend.core import concrete_or_error
 
-from jax_unroll.selector import DecisionEngine, HorizonPolicy
+from jax_unroll.selector import DecisionEngine, HorizonPolicy, RiskAwarePolicy
 
 
 def auto_scan(
@@ -78,15 +79,39 @@ def auto_fori_loop(
         factor = index(force_factor)
         if isinstance(force_factor, bool) or factor < 1:
             raise ValueError("force_factor must be a positive integer")
-    else:
-        def rolled(carry):
-            return lax.fori_loop(lower, upper, body_fun, carry)
+        return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
-        hints = {"fori_carry": init_val} if isinstance(getattr(engine, "payoff", None), HorizonPolicy) else {}
+    def rolled(carry):
+        return lax.fori_loop(lower, upper, body_fun, carry)
+
+    inner = getattr(engine, "engine", engine)
+    hints = {"fori_carry": init_val} if isinstance(getattr(inner, "payoff", None), (HorizonPolicy, RiskAwarePolicy)) else {}
+    if isinstance(inner, DecisionEngine):
+        if inner.can_bypass(R=R, B=B, throughput_only=throughput_only, fori_carry=init_val):
+            factor = engine.decide(
+                rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
+                B=B, R=R, throughput_only=throughput_only, **hints,
+            ).factor
+            return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
+
+        closed, out_shape = jax.make_jaxpr(rolled, return_shape=True)(init_val)
         factor = engine.decide(
-            rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop", B=B, R=R,
-            throughput_only=throughput_only, **hints,
+            rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
+            B=B, R=R, throughput_only=throughput_only, closed_jaxpr=closed, **hints,
         ).factor
+        eqns = closed.jaxpr.eqns
+        if len(eqns) == 1 and eqns[0].primitive.name == "scan" and "unroll" in eqns[0].params:
+            scan_eqn = eqns[0]
+            updated_eqn = scan_eqn.replace(params=dict(scan_eqn.params, unroll=factor))
+            updated_closed = core.ClosedJaxpr(closed.jaxpr.replace(eqns=[updated_eqn]), closed.consts)
+            flat_out = core.jaxpr_as_fun(updated_closed)(*jax.tree.leaves(init_val))
+            return jax.tree.unflatten(jax.tree.structure(out_shape), flat_out)
+        return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
+
+    factor = engine.decide(
+        rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
+        B=B, R=R, throughput_only=throughput_only, **hints,
+    ).factor
     return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
 
