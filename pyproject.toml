@@ -8,14 +8,16 @@ version = "0.1.0"
 description = "Compilation-budget-aware loop unroll selection for JAX"
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = ["jax==0.12.0.1", "jaxlib==0.12.0.1", "numpy>=2.0"]
+
+[project.optional-dependencies]
+train = ["pandas==3.1.1", "scikit-learn==1.9.1"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

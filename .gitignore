@@ -9,3 +9,5 @@ data/raw/
 results/raw/
 
 *.egg-info/
+build/
+dist/

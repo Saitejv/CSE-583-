@@ -117,15 +117,16 @@ def auto_fori_loop(
             raise ValueError("force_factor must be a positive integer")
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
+    inner = getattr(engine, "engine", engine)
+    if type(engine) is DecisionEngine and jax.config.jax_disable_jit:
+        return lax.fori_loop(lower, upper, body_fun, init_val)
+
     def rolled(carry):
         return lax.fori_loop(lower, upper, body_fun, carry)
 
-    inner = getattr(engine, "engine", engine)
     hints = {"fori_carry": init_val} if isinstance(getattr(inner, "payoff", None), (HorizonPolicy, RiskAwarePolicy)) else {}
     if isinstance(inner, DecisionEngine):
         bypass = inner.can_bypass(R=R, B=B, throughput_only=throughput_only, fori_carry=init_val)
-        if type(engine) is DecisionEngine and jax.config.jax_disable_jit:
-            return lax.fori_loop(lower, upper, body_fun, init_val)
         if bypass:
             factor = engine.decide(
                 rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
@@ -141,10 +142,15 @@ def auto_fori_loop(
         eqns = closed.jaxpr.eqns
         if len(eqns) == 1 and eqns[0].primitive.name == "scan" and "unroll" in eqns[0].params:
             scan_eqn = eqns[0]
-            if factor != scan_eqn.params["unroll"]:
-                updated_eqn = scan_eqn.replace(params=dict(scan_eqn.params, unroll=factor))
-                closed = core.ClosedJaxpr(closed.jaxpr.replace(eqns=[updated_eqn]), closed.consts)
-            flat_out = core.jaxpr_as_fun(closed)(*jax.tree.leaves(init_val))
+            j = closed.jaxpr
+            flat_in = jax.tree.leaves(init_val)
+            env = dict(zip(j.constvars, closed.consts, strict=True))
+            env.update(zip(j.invars, flat_in, strict=True))
+            scan_in = [v.val if isinstance(v, core.Literal) else env[v] for v in scan_eqn.invars]
+            params = dict(scan_eqn.params, unroll=factor) if factor != scan_eqn.params["unroll"] else scan_eqn.params
+            scan_out = scan_eqn.primitive.bind(*scan_in, **params)
+            env.update(zip(scan_eqn.outvars, scan_out, strict=True))
+            flat_out = [v.val if isinstance(v, core.Literal) else env[v] for v in j.outvars]
             return jax.tree.unflatten(jax.tree.structure(out_shape), flat_out)
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 

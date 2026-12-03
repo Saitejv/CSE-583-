@@ -21,6 +21,7 @@ from jax.extend import core
 from jax_unroll.features import (
     _extend_features,
     _extract_loop_features,
+    _jaxpr_fingerprint,
     _loop_count_features,
     extract_loop_body,
 )
@@ -490,6 +491,7 @@ class _TraceAnalysis:
 
 # A shared loop body may be staged at several neighboring sequence lengths.
 _FORECASTS_PER_BODY = 8
+_STRUCTURAL_ANALYSES_MAX = 512
 
 
 class DecisionEngine:
@@ -512,7 +514,15 @@ class DecisionEngine:
         self.cache = cache if cache is not None else DecisionCache()
         self.payoff = payoff
         self._trace_analyses: WeakKeyDictionary[core.Jaxpr, _TraceAnalysis] = WeakKeyDictionary()
+        self._structural_analyses: dict[tuple[Any, ...], _TraceAnalysis] = {}
         self._trace_lock = RLock()
+
+    def _put_structural_analysis(self, struct_key: tuple[Any, ...] | None, analysis: _TraceAnalysis) -> None:
+        if struct_key is None:
+            return
+        if len(self._structural_analyses) >= _STRUCTURAL_ANALYSES_MAX and struct_key not in self._structural_analyses:
+            self._structural_analyses.pop(next(iter(self._structural_analyses)))
+        self._structural_analyses[struct_key] = analysis
 
     def _require_model(self) -> CostModel:
         if self._model_loader is not None:
@@ -600,9 +610,20 @@ class DecisionEngine:
             loop.loop_kind, loop.loop_primitive, loop.num_consts,
             loop.num_carry, loop.num_xs,
         )
+        struct_key: tuple[Any, ...] | None = None
         with self._trace_lock:
             previous = self._trace_analyses.get(loop.jaxpr)
         same_layout = previous is not None and previous.layout == layout
+        if not same_layout:
+            fp = _jaxpr_fingerprint(loop.jaxpr)
+            if fp is not None:
+                struct_key = (layout, fp, bool(jax.config.jax_pprint_use_color))
+                with self._trace_lock:
+                    structural = self._structural_analyses.get(struct_key)
+                    if structural is not None and structural.layout == layout:
+                        previous = structural
+                        same_layout = True
+                        self._trace_analyses[loop.jaxpr] = structural
         forecast = previous.forecast if same_layout else None
         if same_layout:
             signature = previous.signature
@@ -650,7 +671,9 @@ class DecisionEngine:
             with self._trace_lock:
                 current = self._trace_analyses.get(loop.jaxpr)
                 if current is None or current.layout != layout:
-                    self._trace_analyses[loop.jaxpr] = _TraceAnalysis(layout, signature)
+                    analysis = _TraceAnalysis(layout, signature)
+                    self._trace_analyses[loop.jaxpr] = analysis
+                    self._put_structural_analysis(struct_key, analysis)
             key = CacheKey(signature, B, R, throughput_only)
             cached = self.cache.get(namespace, key)
             if cached is not None:
@@ -686,7 +709,13 @@ class DecisionEngine:
                     forecast = current.forecast
                     if forecast is None or forecast.namespace != namespace or forecast.model is not model:
                         forecast = _TraceForecast(model, namespace, features)
-                        self._trace_analyses[loop.jaxpr] = replace(current, forecast=forecast)
+                        updated = replace(current, forecast=forecast)
+                        self._trace_analyses[loop.jaxpr] = updated
+                        if struct_key is not None or (fp := _jaxpr_fingerprint(loop.jaxpr)) is not None:
+                            sk = struct_key if struct_key is not None else (
+                                layout, fp, bool(jax.config.jax_pprint_use_color),
+                            )
+                            self._put_structural_analysis(sk, updated)
                     by_trip = forecast.by_trip
                     if trip_count not in by_trip and len(by_trip) == _FORECASTS_PER_BODY:
                         del by_trip[next(iter(by_trip))]

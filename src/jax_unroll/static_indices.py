@@ -23,6 +23,23 @@ _SOURCE_MASKS = {source: 1 << bit for bit, source in enumerate(SOURCES)}
 _SOURCE_COLUMNS = tuple((mask, f"index_from_{source}") for source, mask in _SOURCE_MASKS.items())
 
 
+_KIND_COLUMNS = tuple(f"index_{kind}_count" for kind in KINDS)
+_KIND_INDEX = {kind: idx for idx, kind in enumerate(KINDS)}
+
+
+def _nested_jaxprs(value: Any) -> list[core.Jaxpr]:
+    if hasattr(value, "jaxpr"):
+        return [value.jaxpr]
+    if isinstance(value, core.Jaxpr):
+        return [value]
+    if isinstance(value, (tuple, list)):
+        found: list[core.Jaxpr] = []
+        for item in value:
+            found.extend(_nested_jaxprs(item))
+        return found
+    return []
+
+
 def index_features(loop: LoopBody) -> dict[str, int]:
     """Count indexed operations and conservative transitive index origins.
 
@@ -31,75 +48,111 @@ def index_features(loop: LoopBody) -> dict[str, int]:
     counting, and their outputs retain an unknown marker. Only an explicitly
     declared fori_loop gives the leading carry the counter interpretation.
     """
-    counts = dict.fromkeys(INDEX_COLUMNS, 0)
+    kind_counts = [0, 0, 0, 0, 0]
+    from_constant = 0
+    from_counter = 0
+    from_scanned = 0
+    from_carry = 0
+    from_unknown = 0
+    mixed_sources_count = 0
+    opaque_call_count = 0
     constant = _SOURCE_MASKS["constant"]
+    counter = _SOURCE_MASKS["counter"]
+    scanned = _SOURCE_MASKS["scanned"]
+    carry = _SOURCE_MASKS["carry"]
     unknown = _SOURCE_MASKS["unknown"]
+    non_const_mask = ~constant
 
-    def nested_jaxprs(value: Any):
-        if hasattr(value, "jaxpr"):
-            yield value.jaxpr
-        elif isinstance(value, core.Jaxpr):
-            yield value
-        elif isinstance(value, (tuple, list)):
-            for item in value:
-                yield from nested_jaxprs(item)
-
-    def walk(jaxpr, inputs):
-        env = dict(zip(jaxpr.invars, inputs, strict=True))
-        env.update(dict.fromkeys(jaxpr.constvars, constant))
-
-        def source(var):
-            if isinstance(var, core.Var):
-                return env.get(var, unknown)
-            return constant
+    def walk(jaxpr: core.Jaxpr, inputs: list[int]) -> list[int]:
+        nonlocal from_constant, from_counter, from_scanned, from_carry, from_unknown
+        nonlocal mixed_sources_count, opaque_call_count
+        env: dict[core.Var, int] = dict(zip(jaxpr.invars, inputs, strict=True))
+        for var in jaxpr.constvars:
+            env[var] = constant
+        env_get = env.get
 
         for eqn in jaxpr.eqns:
             name = eqn.primitive.name
-            if name in {"jit", "pjit"} and "jaxpr" in eqn.params:
-                inner = eqn.params["jaxpr"]
+            params = eqn.params
+            if name in ("jit", "pjit") and "jaxpr" in params:
+                inner = params["jaxpr"]
                 inner = getattr(inner, "jaxpr", inner)
-                for var, origin in zip(eqn.outvars, walk(inner, map(source, eqn.invars)), strict=True):
+                inner_inputs = [
+                    env_get(var, unknown) if isinstance(var, core.Var) else constant
+                    for var in eqn.invars
+                ]
+                for var, origin in zip(eqn.outvars, walk(inner, inner_inputs), strict=True):
                     if isinstance(var, core.Var):
                         env[var] = origin
                 continue
             scatter = name.startswith("scatter")
             if name == "gather" or scatter:
-                kind = name.replace("-", "_")
-                if kind not in KINDS:
-                    kind = "scatter_other"
-                counts[f"index_{kind}_count"] += 1
-                index_source = source(eqn.invars[1]) if len(eqn.invars) > 1 else unknown
-                for mask, column in _SOURCE_COLUMNS:
-                    if index_source & mask:
-                        counts[column] += 1
-                counts["index_mixed_sources_count"] += int(index_source.bit_count() > 1)
+                kind = name.replace("-", "_") if "-" in name else name
+                idx = _KIND_INDEX.get(kind, 4)
+                kind_counts[idx] += 1
+                if len(eqn.invars) > 1:
+                    iv1 = eqn.invars[1]
+                    index_source = env_get(iv1, unknown) if isinstance(iv1, core.Var) else constant
+                else:
+                    index_source = unknown
+                if index_source & constant:
+                    from_constant += 1
+                if index_source & counter:
+                    from_counter += 1
+                if index_source & scanned:
+                    from_scanned += 1
+                if index_source & carry:
+                    from_carry += 1
+                if index_source & unknown:
+                    from_unknown += 1
+                if index_source.bit_count() > 1:
+                    mixed_sources_count += 1
             combined = 0
             for var in eqn.invars:
-                combined |= source(var)
+                combined |= env_get(var, unknown) if isinstance(var, core.Var) else constant
             opaque = False
-            for key, value in eqn.params.items():
-                if scatter and key == "update_jaxpr":
-                    continue
-                for inner in nested_jaxprs(value):
-                    opaque = True
-                    walk(inner, [unknown] * len(inner.invars))
+            if params:
+                for key, value in params.items():
+                    if scatter and key == "update_jaxpr":
+                        continue
+                    for inner in _nested_jaxprs(value):
+                        opaque = True
+                        walk(inner, [unknown] * len(inner.invars))
             if opaque:
-                counts["index_opaque_call_count"] += 1
+                opaque_call_count += 1
                 combined |= unknown
-            combined = (combined & ~constant) or constant
+            combined = (combined & non_const_mask) or constant
             for var in eqn.outvars:
                 if isinstance(var, core.Var):
                     env[var] = combined
-        return [source(var) for var in jaxpr.outvars]
+        return [
+            env_get(var, unknown) if isinstance(var, core.Var) else constant
+            for var in jaxpr.outvars
+        ]
 
-    inputs = []
-    for position, _ in enumerate(loop.jaxpr.invars):
-        if position < loop.num_consts:
-            category = "constant"
-        elif position < loop.num_consts + loop.num_carry:
-            category = "counter" if loop.loop_kind == "fori_loop" and position == loop.num_consts else "carry"
-        else:
-            category = "scanned"
-        inputs.append(_SOURCE_MASKS[category])
+    num_consts = loop.num_consts
+    carry_stop = num_consts + loop.num_carry
+    is_fori = loop.loop_kind == "fori_loop"
+    inputs = [
+        constant
+        if position < num_consts
+        else (counter if (is_fori and position == num_consts) else carry)
+        if position < carry_stop
+        else scanned
+        for position in range(len(loop.jaxpr.invars))
+    ]
     walk(loop.jaxpr, inputs)
-    return counts
+    return {
+        _KIND_COLUMNS[0]: kind_counts[0],
+        _KIND_COLUMNS[1]: kind_counts[1],
+        _KIND_COLUMNS[2]: kind_counts[2],
+        _KIND_COLUMNS[3]: kind_counts[3],
+        _KIND_COLUMNS[4]: kind_counts[4],
+        "index_from_constant": from_constant,
+        "index_from_counter": from_counter,
+        "index_from_scanned": from_scanned,
+        "index_from_carry": from_carry,
+        "index_from_unknown": from_unknown,
+        "index_mixed_sources_count": mixed_sources_count,
+        "index_opaque_call_count": opaque_call_count,
+    }

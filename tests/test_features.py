@@ -463,3 +463,25 @@ def test_fori_loop_empty_carry():
     assert features["output_elements"] == 0
     assert features["output_shapes"] == "[]"
 
+
+def test_jaxpr_fingerprint_and_memoized_body_hash_exact():
+    from hashlib import sha256
+
+    def trace_loop(coeff):
+        return jax.make_jaxpr(
+            lambda x: lax.fori_loop(0, 32, lambda i, c: c * coeff + jax.jit(lambda v: v * 0.5)(x[i]), jnp.float32(0.0))
+        )(jnp.ones((32,), dtype=jnp.float32))
+
+    lb_a = feature_module.extract_loop_body(closed_jaxpr=trace_loop(0.9), loop_kind="fori_loop")
+    lb_b = feature_module.extract_loop_body(closed_jaxpr=trace_loop(0.9), loop_kind="fori_loop")
+    lb_c = feature_module.extract_loop_body(closed_jaxpr=trace_loop(0.5), loop_kind="fori_loop")
+
+    assert lb_a.jaxpr is not lb_b.jaxpr
+    assert feature_module._jaxpr_fingerprint(lb_a.jaxpr) == feature_module._jaxpr_fingerprint(lb_b.jaxpr)
+    assert feature_module._jaxpr_fingerprint(lb_a.jaxpr) != feature_module._jaxpr_fingerprint(lb_c.jaxpr)
+
+    feat_a = feature_module._static_loop_features(lb_a)
+    feat_b = feature_module._static_loop_features(lb_b)
+    expected_hash = sha256(str(lb_a.jaxpr).encode("utf-8")).hexdigest()[:16]
+    assert feat_a["body_hash"] == feat_b["body_hash"] == expected_hash
+

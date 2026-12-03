@@ -22,6 +22,17 @@ STRUCTURE_COLUMNS = (
 )
 
 
+def _has_nested_jaxpr(params: dict) -> bool:
+    for value in params.values():
+        if hasattr(value, "jaxpr") or isinstance(value, core.Jaxpr):
+            return True
+        if isinstance(value, (list, tuple)):
+            for child in value:
+                if hasattr(child, "jaxpr") or isinstance(child, core.Jaxpr):
+                    return True
+    return False
+
+
 def structure_features(loop: LoopBody) -> dict[str, int]:
     """Characterize explicit slice/concatenate structure and carry feedback.
 
@@ -33,7 +44,6 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
     identity from the corresponding input, including replacement by scanned data.
     It does not claim that every element changes or that a copy is performed.
     """
-    result = dict.fromkeys(STRUCTURE_COLUMNS, 0)
     start = loop.num_consts + int(loop.loop_kind == "fori_loop" and loop.num_carry > 0)
     stop = loop.num_consts + loop.num_carry
     carries = loop.jaxpr.invars[start:stop]
@@ -42,14 +52,24 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
     }
 
     no_dependencies: dict[int, int] = {}
+    slice_count = 0
+    concatenate_count = 0
+    carry_slice_count = 0
+    carry_slice_bytes = 0
+    carry_concatenate_count = 0
+    structural_opaque_count = 0
 
     def walk(jaxpr: core.Jaxpr, env: dict[int, dict[int, int]]) -> list[dict[int, int]]:
+        nonlocal slice_count, concatenate_count, carry_slice_count, carry_slice_bytes
+        nonlocal carry_concatenate_count, structural_opaque_count
+        env_get = env.get
         for eqn in jaxpr.eqns:
             name = eqn.primitive.name
-            if name in {"jit", "pjit"} and "jaxpr" in eqn.params:
-                inner = _as_jaxpr(eqn.params["jaxpr"])
+            params = eqn.params
+            if name in ("jit", "pjit") and "jaxpr" in params:
+                inner = _as_jaxpr(params["jaxpr"])
                 inner_env = {
-                    id(var): env.get(id(value), no_dependencies)
+                    id(var): env_get(id(value), no_dependencies)
                     for var, value in zip(inner.invars, eqn.invars, strict=True)
                 }
                 outputs = walk(inner, inner_env)
@@ -58,29 +78,28 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
                 continue
             parents: dict[int, int] = {}
             for value in eqn.invars:
-                dependencies = env.get(id(value))
+                dependencies = env_get(id(value))
                 if dependencies:
                     for source, depth in dependencies.items():
-                        parents[source] = max(parents.get(source, 0), depth + 1)
+                        next_depth = depth + 1
+                        prev_depth = parents.get(source, 0)
+                        if next_depth > prev_depth:
+                            parents[source] = next_depth
             if name == "slice":
-                result["slice_count"] += 1
+                slice_count += 1
                 if parents:
-                    result["carry_slice_count"] += 1
-                    result["carry_slice_bytes"] += sum(_aval_bytes(v.aval) for v in eqn.outvars)
+                    carry_slice_count += 1
+                    for v in eqn.outvars:
+                        carry_slice_bytes += _aval_bytes(v.aval)
             elif name == "concatenate":
-                result["concatenate_count"] += 1
+                concatenate_count += 1
                 if parents:
-                    result["carry_concatenate_count"] += 1
-            if eqn.params and any(
-                hasattr(value, "jaxpr") or isinstance(value, core.Jaxpr)
-                or (isinstance(value, (list, tuple)) and any(
-                    hasattr(child, "jaxpr") or isinstance(child, core.Jaxpr) for child in value
-                )) for value in eqn.params.values()
-            ):
-                result["structural_opaque_count"] += 1
+                    carry_concatenate_count += 1
+            if params and _has_nested_jaxpr(params):
+                structural_opaque_count += 1
             for value in eqn.outvars:
                 env[id(value)] = parents
-        return [env.get(id(value), no_dependencies) for value in jaxpr.outvars]
+        return [env_get(id(value), no_dependencies) for value in jaxpr.outvars]
 
     output_dependencies = walk(loop.jaxpr, state)
     output_start = int(loop.loop_kind == "fori_loop" and loop.source == "loop" and loop.num_carry > 0)
@@ -88,13 +107,27 @@ def structure_features(loop: LoopBody) -> dict[str, int]:
     outputs = loop.jaxpr.outvars[output_start:output_stop]
     dependencies = output_dependencies[output_start:output_stop]
     used: set[int] = set()
+    carry_updated_bytes = 0
+    carry_dependency_pairs = 0
+    carry_to_carry_max_depth = 0
     for carry, output, deps in zip(carries, outputs, dependencies, strict=True):
         if output is not carry:
-            result["carry_updated_bytes"] += _aval_bytes(output.aval)
-        used.update(deps)
-        result["carry_dependency_pairs"] += len(deps)
-        result["carry_to_carry_max_depth"] = max(
-            result["carry_to_carry_max_depth"], max(deps.values(), default=0)
-        )
-    result["carry_dependency_bytes"] = sum(_aval_bytes(carries[index].aval) for index in used)
-    return result
+            carry_updated_bytes += _aval_bytes(output.aval)
+        if deps:
+            used.update(deps)
+            carry_dependency_pairs += len(deps)
+            max_d = max(deps.values())
+            if max_d > carry_to_carry_max_depth:
+                carry_to_carry_max_depth = max_d
+    return {
+        "slice_count": slice_count,
+        "concatenate_count": concatenate_count,
+        "carry_slice_count": carry_slice_count,
+        "carry_slice_bytes": carry_slice_bytes,
+        "carry_concatenate_count": carry_concatenate_count,
+        "carry_updated_bytes": carry_updated_bytes,
+        "carry_dependency_bytes": sum(_aval_bytes(carries[index].aval) for index in used),
+        "carry_dependency_pairs": carry_dependency_pairs,
+        "carry_to_carry_max_depth": carry_to_carry_max_depth,
+        "structural_opaque_count": structural_opaque_count,
+    }

@@ -203,3 +203,29 @@ def test_precompute_respects_memory_cap_and_empty_range():
     assert run(values, 4, 1, 32) == 0
     with pytest.raises(ValueError, match="must be nonnegative"):
         run(values, 0, 8, -1)
+
+
+def test_direct_scan_bind_handles_duplicate_leaf_and_empty_carry():
+    from jax_unroll import cost_aware_engine
+
+    engine = cost_aware_engine()
+
+    @jax.jit
+    def dup_run(init):
+        return auto_fori_loop(
+            0, 64, lambda i, c: {"a": c["a"] * 0.99 + i * 0.01, "b": c["a"]}, init,
+            engine=engine, R=5_000, B=125,
+        )
+
+    @jax.jit
+    def dup_ref(init):
+        return jax.lax.fori_loop(
+            0, 64, lambda i, c: {"a": c["a"] * 0.99 + i * 0.01, "b": c["a"]}, init,
+        )
+
+    init = {"a": jnp.float32(1.0), "b": jnp.float32(2.0)}
+    actual = dup_run(init)
+    expected = dup_ref(init)
+    np.testing.assert_allclose(actual["a"], expected["a"], rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(actual["b"], expected["b"], rtol=1e-5, atol=1e-5)
+    assert jax.jit(lambda u: auto_fori_loop(0, 16, lambda i, _: (), u, engine=engine, R=5_000))(()) == ()

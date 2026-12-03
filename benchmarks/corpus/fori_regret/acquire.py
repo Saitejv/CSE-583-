@@ -43,7 +43,7 @@ def worker(split, repeat):
     return measure(list(product(cases(split).values(), SIZES, TRIPS)), repeat)
 
 
-def measure(settings, repeat):
+def measure(settings, repeat, *, feature_block=None):
     """Measure a fixed list of (spec, variant, trip) settings with paired factors."""
     jax.config.update("jax_enable_compilation_cache", False)
     _warm_backend()
@@ -59,7 +59,10 @@ def measure(settings, repeat):
         for factor, build in builds.items():
             jax.tree.map(np.testing.assert_array_equal, build.args, native.args)
             assert_same_graph(build.fn, args, graph, factor)
-        features = extract_features(native.fn, args, trip_count=trip, factor=1, loop_kind="fori_loop")
+        features = extract_features(
+            native.fn, args, trip_count=trip, factor=1, loop_kind="fori_loop",
+            feature_block=feature_block,
+        )
 
         order = list(FACTORS)
         rng.shuffle(order)
@@ -106,6 +109,14 @@ def run_workers(module, arguments, repeats, path):
     return runs
 
 
+def measured_costs(group):
+    """Aggregate process repeats into [factor, (first-call ms, warm µs)]."""
+    return np.median([
+        np.column_stack((r["cold_ms"], list(map(median, r["warm_samples_us"]))))
+        for r in group
+    ], axis=0)
+
+
 def read(split):
     import pandas as pd
 
@@ -126,10 +137,7 @@ def read(split):
             **row["features"], "workload": row["workload"], "family": row["family"],
             "variant": row["variant"], "source": "regret",
         })
-        labels.append(np.median([
-            np.column_stack((r["cold_ms"], list(map(median, r["warm_samples_us"]))))
-            for r in group
-        ], axis=0))
+        labels.append(measured_costs(group))
     costs = np.asarray(labels)
     if costs.shape != (len(keys), len(FACTORS), 2) or not (np.isfinite(costs) & (costs > 0)).all():
         raise ValueError(f"invalid measured costs in {split}")

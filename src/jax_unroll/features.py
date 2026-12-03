@@ -21,6 +21,7 @@ import hashlib
 import math
 import time
 from dataclasses import dataclass
+from enum import Enum
 from threading import RLock
 from typing import Any, Callable, Mapping, Sequence
 from weakref import WeakKeyDictionary
@@ -156,7 +157,10 @@ class LoopBody:
 _FeatureAnalysis = Callable[[LoopBody], dict[str, Any]]
 _FeatureLayout = tuple[_FeatureAnalysis, str, str, str, int, int, int, bool | None]
 _loop_features_cache: WeakKeyDictionary[core.Jaxpr, dict[_FeatureLayout, dict[str, Any]]] = WeakKeyDictionary()
+_BODY_HASH_CACHE_MAX = 512
+_body_hash_cache: dict[tuple[Any, bool], str] = {}
 _loop_features_lock = RLock()
+_UNHASHABLE = object()
 
 
 def _cached_loop_features(
@@ -181,43 +185,200 @@ def _prod(shape: Sequence[int]) -> int:
     return int(math.prod(int(dim) for dim in shape))
 
 
-def _aval_bytes(aval: Any) -> int:
+def _aval_metrics(aval: Any) -> tuple[int, int, int, int, Any]:
+    """Return ``(bytes, elements, dtype_bits, rank, dtype)`` for an abstract value."""
     try:
-        return int(aval.size) * int(aval.dtype.itemsize)
+        elems = aval.size
+        dtype = aval.dtype
+        itemsize = dtype.itemsize
+        rank = len(aval.shape)
+        if type(elems) is int and type(itemsize) is int:
+            return elems * itemsize, elems, itemsize * 8, rank, dtype
+        return int(elems) * int(itemsize), int(elems), int(itemsize) * 8, rank, dtype
     except Exception:
-        try:
-            return _prod(aval.shape) * int(np.dtype(aval.dtype).itemsize)
-        except Exception:
-            return 0
+        return _aval_metrics_slow(aval)
+
+
+def _aval_metrics_slow(aval: Any) -> tuple[int, int, int, int, Any]:
+    try:
+        elems = _prod(aval.shape)
+    except Exception:
+        elems = 0
+    try:
+        dtype = getattr(aval, "dtype", None)
+        itemsize = int(np.dtype(dtype).itemsize)
+    except Exception:
+        dtype = None
+        itemsize = 0
+    try:
+        rank = len(aval.shape)
+    except Exception:
+        rank = 0
+    return elems * itemsize, elems, itemsize * 8, rank, dtype
+
+
+def _aval_bytes(aval: Any) -> int:
+    return _aval_metrics(aval)[0]
 
 
 def _aval_elements(aval: Any) -> int:
-    try:
-        return int(aval.size)
-    except Exception:
-        try:
-            return _prod(aval.shape)
-        except Exception:
-            return 0
+    return _aval_metrics(aval)[1]
 
 
 def _aval_dtype_bits(aval: Any) -> int:
-    try:
-        return int(aval.dtype.itemsize) * 8
-    except Exception:
-        try:
-            return int(np.dtype(aval.dtype).itemsize) * 8
-        except Exception:
-            return 0
+    return _aval_metrics(aval)[2]
 
 
 def _json_shapes(avals: Sequence[Any]) -> str:
-    import json
+    return "[" + ",".join("[" + ",".join(map(str, aval.shape)) + "]" for aval in avals) + "]"
 
-    return json.dumps(
-        [list(aval.shape) for aval in avals],
-        separators=(",", ":"),
-    )
+
+def _array_fingerprint(value: Any) -> Any:
+    if isinstance(value, (bool, int, float, str, bytes)):
+        return type(value), value
+    if isinstance(value, np.generic):
+        return type(value), value.dtype, value.tobytes()
+    if hasattr(value, "__array__"):
+        arr = np.asarray(value)
+        payload = arr.tobytes()
+        if arr.size > 64:
+            payload = hashlib.sha256(payload).digest()
+        return arr.dtype, arr.shape, payload
+    return _UNHASHABLE
+
+
+def _literal_fingerprint(lit: core.Literal) -> Any:
+    payload = _array_fingerprint(lit.val)
+    if payload is _UNHASHABLE:
+        return _UNHASHABLE
+    aval = lit.aval
+    return ("L", aval.shape, aval.dtype, getattr(aval, "weak_type", False), payload)
+
+
+def _param_fingerprint(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str, bytes, np.dtype)):
+        return type(value), value
+    if isinstance(value, Enum):
+        return type(value), value.name
+    if isinstance(value, np.generic):
+        return type(value), value.dtype, value.tobytes()
+    if isinstance(value, slice):
+        return (slice, value.start, value.stop, value.step)
+    if isinstance(value, (tuple, list)):
+        items = []
+        for item in value:
+            fp = _param_fingerprint(item)
+            if fp is _UNHASHABLE:
+                return _UNHASHABLE
+            items.append(fp)
+        return (type(value), tuple(items))
+    if isinstance(value, dict):
+        items = []
+        for key in sorted(value):
+            fp = _param_fingerprint(value[key])
+            if fp is _UNHASHABLE:
+                return _UNHASHABLE
+            items.append((key, fp))
+        return ("dict", tuple(items))
+    if isinstance(value, frozenset):
+        items = [_param_fingerprint(item) for item in value]
+        if _UNHASHABLE in items:
+            return _UNHASHABLE
+        return (frozenset, frozenset(items))
+    if isinstance(value, core.ClosedJaxpr):
+        jk = _jaxpr_fingerprint(value.jaxpr)
+        if jk is None:
+            return _UNHASHABLE
+        consts = []
+        for const in value.consts:
+            cf = _array_fingerprint(const)
+            if cf is _UNHASHABLE:
+                return _UNHASHABLE
+            consts.append(cf)
+        return ("cj", jk, tuple(consts))
+    if isinstance(value, core.Jaxpr):
+        jk = _jaxpr_fingerprint(value)
+        return _UNHASHABLE if jk is None else ("j", jk)
+    cls = type(value)
+    if cls.__module__.startswith("jax"):
+        name = cls.__name__
+        if name == "UnspecifiedValue":
+            return cls
+        if name in ("Mesh", "AbstractMesh", "NamedSharding", "SingleDeviceSharding"):
+            return (cls, repr(value))
+    return _UNHASHABLE
+
+
+def _jaxpr_fingerprint(jaxpr: core.Jaxpr) -> tuple[Any, ...] | None:
+    """Return a lossless canonical structural key for ``jaxpr``, or None if unhashable."""
+    var_ids: dict[Any, int] = {}
+    nxt = 0
+    constvars = []
+    for var in jaxpr.constvars:
+        var_ids[var] = nxt
+        nxt += 1
+        aval = var.aval
+        constvars.append((aval.shape, aval.dtype, getattr(aval, "weak_type", False)))
+    invars = []
+    for var in jaxpr.invars:
+        var_ids[var] = nxt
+        nxt += 1
+        aval = var.aval
+        invars.append((aval.shape, aval.dtype, getattr(aval, "weak_type", False)))
+    eqns = []
+    for eqn in jaxpr.eqns:
+        eqn_in = []
+        for var in eqn.invars:
+            if isinstance(var, core.Literal):
+                lit_fp = _literal_fingerprint(var)
+                if lit_fp is _UNHASHABLE:
+                    return None
+                eqn_in.append(lit_fp)
+            else:
+                eqn_in.append(var_ids.get(var, -1))
+        eqn_out = []
+        for var in eqn.outvars:
+            var_ids[var] = nxt
+            nxt += 1
+            aval = var.aval
+            eqn_out.append((aval.shape, aval.dtype, getattr(aval, "weak_type", False)))
+        if eqn.params:
+            params_fp = _param_fingerprint(eqn.params)
+            if params_fp is _UNHASHABLE:
+                return None
+        else:
+            params_fp = ()
+        effects = tuple(sorted(map(repr, eqn.effects))) if eqn.effects else ()
+        eqns.append((eqn.primitive.name, tuple(eqn_in), tuple(eqn_out), params_fp, effects))
+    outvars = []
+    for var in jaxpr.outvars:
+        if isinstance(var, core.Literal):
+            lit_fp = _literal_fingerprint(var)
+            if lit_fp is _UNHASHABLE:
+                return None
+            outvars.append(lit_fp)
+        else:
+            outvars.append(var_ids.get(var, -1))
+    effects = tuple(sorted(map(repr, jaxpr.effects))) if jaxpr.effects else ()
+    return (tuple(constvars), tuple(invars), tuple(eqns), tuple(outvars), effects)
+
+
+def _body_hash(jaxpr: core.Jaxpr, print_color: bool) -> str:
+    """Compute JAX's printed body hash, memoized by canonical Jaxpr structure."""
+    fp = _jaxpr_fingerprint(jaxpr)
+    if fp is not None:
+        cache_key = (fp, print_color)
+        with _loop_features_lock:
+            cached = _body_hash_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        digest = hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
+        with _loop_features_lock:
+            if len(_body_hash_cache) >= _BODY_HASH_CACHE_MAX and cache_key not in _body_hash_cache:
+                _body_hash_cache.pop(next(iter(_body_hash_cache)))
+            _body_hash_cache[cache_key] = digest
+        return digest
+    return hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16]
 
 
 def _iter_loop_candidates(
@@ -505,31 +666,62 @@ def _body_counts(jaxpr: core.Jaxpr) -> tuple[int, dict[str, int], int, int]:
     return n_eqns, counts, flops, max_bytes
 
 
-def _dependence_features(jaxpr: core.Jaxpr) -> dict[str, float]:
+def _walk_eqns_dependence(
+    jaxpr: core.Jaxpr, output_ids: set[int] | None = None,
+) -> tuple[dict[str, float], int, int, int, int, set[Any]]:
+    """Compute top-level dependence depth/fanout and optional outvar size stats in one pass."""
     depth_by_value: dict[int, int] = {}
     longest_path = 0
     edge_count = 0
     uses: dict[int, int] = {}
+    intermediate_bytes = 0
+    max_tensor_bytes = 0
+    max_rank = 0
+    dtype_bits = 0
+    dtypes: set[Any] = set()
+    get_depth = depth_by_value.get
+    get_uses = uses.get
+    collect_stats = output_ids is not None
+
     for eqn in jaxpr.eqns:
         parent_depth = 0
         for invar in eqn.invars:
             key = id(invar)
-            depth = depth_by_value.get(key, 0)
+            depth = get_depth(key, 0)
             if depth:
                 edge_count += 1
-                uses[key] = uses.get(key, 0) + 1
-                parent_depth = max(parent_depth, depth)
+                uses[key] = get_uses(key, 0) + 1
+                if depth > parent_depth:
+                    parent_depth = depth
         depth = parent_depth + 1
-        longest_path = max(longest_path, depth)
+        if depth > longest_path:
+            longest_path = depth
         for outvar in eqn.outvars:
-            depth_by_value[id(outvar)] = depth
+            oid = id(outvar)
+            depth_by_value[oid] = depth
+            if collect_stats:
+                b, _, bits, rank, dtype = _aval_metrics(outvar.aval)
+                if oid not in output_ids:
+                    intermediate_bytes += b
+                if b > max_tensor_bytes:
+                    max_tensor_bytes = b
+                if rank > max_rank:
+                    max_rank = rank
+                if bits > dtype_bits:
+                    dtype_bits = bits
+                dtypes.add(dtype)
 
-    return {
+    dep = {
         "longest_path": longest_path,
         "max_out_degree": int(max(uses.values(), default=0)),
         "num_feed_forward_values": int(len(uses)),
         "dependence_density": edge_count / len(jaxpr.eqns) if jaxpr.eqns else 0.0,
     }
+    return dep, intermediate_bytes, max_tensor_bytes, max_rank, dtype_bits, dtypes
+
+
+def _dependence_features(jaxpr: core.Jaxpr) -> dict[str, float]:
+    return _walk_eqns_dependence(jaxpr)[0]
 
 
 def _sum_avals(avals: Sequence[Any]) -> tuple[int, int]:
@@ -655,20 +847,16 @@ def _static_loop_features(loop: LoopBody) -> dict[str, Any]:
     """Analyze a live JAX body independently of the factor and caller context."""
     jaxpr = loop.jaxpr
 
-    invars = list(jaxpr.invars)
-    outvars = list(jaxpr.outvars)
-    const_avals = [value.aval for value in invars[: loop.num_consts]]
-    carry_avals = [
-        value.aval
-        for value in invars[loop.num_consts : loop.num_consts + loop.num_carry]
-    ]
-    state_carry_avals = (
-        carry_avals[1:] if loop.loop_kind == "fori_loop" else carry_avals
-    )
-    xs_avals = [
-        value.aval
-        for value in invars[loop.num_consts + loop.num_carry :]
-    ]
+    invars = jaxpr.invars
+    outvars = jaxpr.outvars
+    num_consts = loop.num_consts
+    carry_stop = num_consts + loop.num_carry
+    state_carry_start = num_consts + int(loop.loop_kind == "fori_loop" and loop.num_carry > 0)
+
+    const_avals = [value.aval for value in invars[:num_consts]]
+    carry_avals = [value.aval for value in invars[num_consts:carry_stop]]
+    state_carry_avals = carry_avals[state_carry_start - num_consts :]
+    xs_avals = [value.aval for value in invars[carry_stop:]]
     if loop.loop_kind == "fori_loop":
         state_outvars = outvars[1:] if loop.source == "loop" else outvars
     else:
@@ -676,51 +864,58 @@ def _static_loop_features(loop: LoopBody) -> dict[str, Any]:
     out_avals = [value.aval for value in state_outvars]
     all_input_avals = [value.aval for value in invars]
 
-    carry_bytes, carry_elements = _sum_avals(state_carry_avals)
-    xs_bytes, _ = _sum_avals(xs_avals)
-    const_bytes, _ = _sum_avals(const_avals)
-    input_bytes, input_elements = _sum_avals(all_input_avals)
-    output_bytes, output_elements = _sum_avals(out_avals)
+    const_bytes = carry_bytes = carry_elements = xs_bytes = input_bytes = input_elements = 0
+    max_tensor_bytes = max_rank = dtype_bits = 0
+    dtypes: set[Any] = set()
 
-    output_ids = {id(value) for value in outvars}
-    intermediate_bytes = 0
-    max_tensor_bytes = 0
-    max_rank = 0
-    dtype_bits = 0
-    dtypes = set()
-
-    for aval in (*all_input_avals, *out_avals):
-        b = _aval_bytes(aval)
+    for idx, aval in enumerate(all_input_avals):
+        b, elems, bits, rank, dtype = _aval_metrics(aval)
+        input_bytes += b
+        input_elements += elems
+        if idx < num_consts:
+            const_bytes += b
+        elif idx < carry_stop:
+            if idx >= state_carry_start:
+                carry_bytes += b
+                carry_elements += elems
+        else:
+            xs_bytes += b
         if b > max_tensor_bytes:
             max_tensor_bytes = b
-        r = len(aval.shape)
-        if r > max_rank:
-            max_rank = r
-        bits = _aval_dtype_bits(aval)
+        if rank > max_rank:
+            max_rank = rank
         if bits > dtype_bits:
             dtype_bits = bits
-        dtypes.add(aval.dtype)
+        dtypes.add(dtype)
 
-    for eqn in jaxpr.eqns:
-        for outvar in eqn.outvars:
-            aval = outvar.aval
-            b = _aval_bytes(aval)
-            if id(outvar) not in output_ids:
-                intermediate_bytes += b
-            if b > max_tensor_bytes:
-                max_tensor_bytes = b
-            r = len(aval.shape)
-            if r > max_rank:
-                max_rank = r
-            bits = _aval_dtype_bits(aval)
-            if bits > dtype_bits:
-                dtype_bits = bits
-            dtypes.add(aval.dtype)
+    output_bytes = output_elements = 0
+    for aval in out_avals:
+        b, elems, bits, rank, dtype = _aval_metrics(aval)
+        output_bytes += b
+        output_elements += elems
+        if b > max_tensor_bytes:
+            max_tensor_bytes = b
+        if rank > max_rank:
+            max_rank = rank
+        if bits > dtype_bits:
+            dtype_bits = bits
+        dtypes.add(dtype)
+
+    output_ids = {id(value) for value in outvars}
+    dependence, intermediate_bytes, eq_max_bytes, eq_max_rank, eq_bits, eq_dtypes = (
+        _walk_eqns_dependence(jaxpr, output_ids=output_ids)
+    )
+    if eq_max_bytes > max_tensor_bytes:
+        max_tensor_bytes = eq_max_bytes
+    if eq_max_rank > max_rank:
+        max_rank = eq_max_rank
+    if eq_bits > dtype_bits:
+        dtype_bits = eq_bits
+    dtypes.update(eq_dtypes)
 
     num_equations, counts, flops_proxy, max_inline_bytes = _body_counts(jaxpr)
     if max_inline_bytes > max_tensor_bytes:
         max_tensor_bytes = max_inline_bytes
-    dependence = _dependence_features(jaxpr)
     dtype_names = sorted({str(dtype) for dtype in dtypes})
     bytes_moved_proxy = input_bytes + output_bytes + intermediate_bytes
 
@@ -728,7 +923,7 @@ def _static_loop_features(loop: LoopBody) -> dict[str, Any]:
         "loop_kind": loop.loop_kind,
         "loop_primitive": loop.loop_primitive,
         "dtype_bits": int(dtype_bits),
-        "num_consts": int(loop.num_consts),
+        "num_consts": int(num_consts),
         "num_carry": int(loop.num_carry),
         "num_loop_carried": int(len(state_carry_avals)),
         "num_xs": int(loop.num_xs),
@@ -767,7 +962,7 @@ def _static_loop_features(loop: LoopBody) -> dict[str, Any]:
             float(flops_proxy / bytes_moved_proxy) if bytes_moved_proxy > 0 else 0.0
         ),
         "equations_per_iteration": int(num_equations),
-        "body_hash": hashlib.sha256(str(jaxpr).encode("utf-8")).hexdigest()[:16],
+        "body_hash": _body_hash(jaxpr, bool(jax.config.jax_pprint_use_color)),
     }
 
 

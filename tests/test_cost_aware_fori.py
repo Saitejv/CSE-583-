@@ -302,3 +302,82 @@ def test_risk_aware_low_r_small_carry_bypass_and_large_carry_forecast(monkeypatc
     decision = direct.decide(lambda m: jax.lax.fori_loop(0, 256, lambda i, a: a + 1, m), (mat,), trip_count=256, R=300, B=125)
     assert decision.fallback_reason != "insufficient_calls"
     assert direct.model is not None
+
+
+def test_equivalent_fori_closures_hit_structural_cache_and_distinguish_literals(monkeypatch):
+    def make_trace(coeff, trip=256):
+        def run(x):
+            return jax.lax.fori_loop(0, trip, lambda i, c: c * coeff + x[i], jnp.float32(0.0))
+
+        return jax.make_jaxpr(run)(jnp.ones((trip,), dtype=jnp.float32))
+
+    engine = cost_aware_engine()
+    first = make_trace(0.95)
+    equivalent = make_trace(0.95)
+    different_coeff = make_trace(0.50)
+
+    context = dict(loop_kind="fori_loop", trip_count=256, R=5000, B=125)
+    expected = engine.decide(closed_jaxpr=first, **context)
+    assert expected.signature is not None and not expected.cache_hit
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("equivalent structural closure must reuse cached analysis and decision")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("jax_unroll.selector._extract_loop_features", forbidden)
+        patch.setattr(CostAwareForiPredictor, "loop_features", staticmethod(forbidden))
+        patch.setattr(CostAwareForiPredictor, "predict_for_risk", forbidden)
+        hit = engine.decide(closed_jaxpr=equivalent, **context)
+    assert hit == replace(expected, cache_hit=True)
+
+    # Different literal constants must not alias in the structural cache.
+    other = engine.decide(closed_jaxpr=different_coeff, **context)
+    assert other.signature is not None and other.signature.body_hash != expected.signature.body_hash
+
+
+def test_fused_forest_matches_individual_forests():
+    model = CostAwareForiPredictor.load()
+    assert model._fused_groups is not None
+    spec, variant, trip = wf_settings("test")[0]
+    wl = spec.build(trip, 1, variant)
+    row = extract_features(
+        wl.fn, wl.args, trip_count=trip, loop_kind="fori_loop",
+        factor=1, feature_block=rich_fori_features,
+    )
+    fused_preds = model.predict_candidates(row)
+    orig_groups = model._fused_groups
+    model._fused_groups = None
+    try:
+        unfused_preds = model.predict_candidates(row)
+    finally:
+        model._fused_groups = orig_groups
+    for factor in FACTORS:
+        assert fused_preds[factor].log_cold_ms == pytest.approx(unfused_preds[factor].log_cold_ms, abs=1e-6)
+        assert fused_preds[factor].log_warm_us == pytest.approx(unfused_preds[factor].log_warm_us, abs=1e-6)
+        assert fused_preds[factor].log_wr_q80 == pytest.approx(unfused_preds[factor].log_wr_q80, abs=1e-7)
+        assert fused_preds[factor].p_harm == pytest.approx(unfused_preds[factor].p_harm, abs=1e-7)
+
+
+def test_legacy_160_predictor_compatibility(tmp_path):
+    legacy_path = tmp_path / "legacy_160.npz"
+    with np.load(DATA_PATH, allow_pickle=False) as archive:
+        payload = {k: archive[k] for k in archive.files if k not in {"w1_per_iter", "base_width", "factor_width"}}
+    for key in list(payload):
+        if key.endswith("_feat"):
+            feat = payload[key].copy()
+            # Keep every split within the legacy 160/171 schema bounds.
+            feat[feat >= 0] %= 160
+            payload[key] = feat
+    np.savez(legacy_path, **payload)
+
+    legacy = CostAwareForiPredictor.load(legacy_path)
+    assert legacy.legacy_160 is True
+    assert legacy.w1_per_iter is False
+    spec, variant, trip = wf_settings("test")[0]
+    wl = spec.build(trip, 1, variant)
+    row = extract_features(
+        wl.fn, wl.args, trip_count=trip, loop_kind="fori_loop",
+        factor=1, feature_block=rich_fori_features,
+    )
+    preds = legacy.predict_candidates(row)
+    assert set(preds) == set(FACTORS)
