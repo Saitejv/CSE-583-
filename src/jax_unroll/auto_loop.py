@@ -11,6 +11,8 @@ from weakref import WeakKeyDictionary, ref
 import jax
 import jax.numpy as jnp
 from jax import errors, lax
+from jax._src import api_util, linear_util as lu
+from jax._src.interpreters import partial_eval as pe
 from jax.extend import core
 from jax.extend.core import concrete_or_error
 
@@ -21,11 +23,35 @@ _rolled_traces: WeakKeyDictionary[FunctionType, Callable[..., Any] | None] = Wea
 _rolled_trace_lock = RLock()
 
 
+def _trace_fori_loop_dynamic(
+    lower: Any, upper: Any, body_fun: Callable[..., Any], carry: Any, rolled: Callable[..., Any],
+) -> tuple[core.ClosedJaxpr, list[Any], Any]:
+    """Trace `lax.fori_loop` directly via dynamic partial eval, with make_jaxpr fallback."""
+    try:
+        flat_in, in_tree = jax.tree.flatten(carry)
+        in_avals = [jax.typeof(x) for x in flat_in]
+        out_trees: list[Any] = []
+
+        def wrapped(*flat: Any) -> list[Any]:
+            out = lax.fori_loop(lower, upper, body_fun, jax.tree.unflatten(in_tree, flat))
+            out_flat, out_tree = jax.tree.flatten(out)
+            out_trees.append(out_tree)
+            return out_flat
+
+        dbg = api_util.debug_info("fori_loop", body_fun, (lower, carry), {})
+        f = lu.wrap_init(wrapped, debug_info=dbg)
+        jaxpr, _, consts = pe.trace_to_jaxpr_dynamic(f, in_avals)
+        return core.ClosedJaxpr(jaxpr, consts), flat_in, out_trees[0]
+    except Exception:
+        closed, out_shape = jax.make_jaxpr(rolled, return_shape=True)(carry)
+        return closed, jax.tree.leaves(carry), jax.tree.structure(out_shape)
+
+
 def _trace_fori_loop(
     lower: Any, upper: Any, body_fun: Callable[..., Any], carry: Any, rolled: Callable[..., Any],
-) -> tuple[core.ClosedJaxpr, Any]:
+) -> tuple[core.ClosedJaxpr, list[Any], Any]:
     if type(lower) is not int or type(upper) is not int or type(body_fun) is not FunctionType:
-        return jax.make_jaxpr(rolled, return_shape=True)(carry)
+        return _trace_fori_loop_dynamic(lower, upper, body_fun, carry, rolled)
     with _rolled_trace_lock:
         if body_fun not in _rolled_traces:
             # Bodies created inside another trace often appear only once.
@@ -42,8 +68,9 @@ def _trace_fori_loop(
                 trace = jax.make_jaxpr(run, static_argnums=(0, 1), return_shape=True)
                 _rolled_traces[body_fun] = trace
     if trace is None:
-        return jax.make_jaxpr(rolled, return_shape=True)(carry)
-    return trace(lower, upper, carry)
+        return _trace_fori_loop_dynamic(lower, upper, body_fun, carry, rolled)
+    closed, out_shape = trace(lower, upper, carry)
+    return closed, jax.tree.leaves(carry), jax.tree.structure(out_shape)
 
 
 def auto_scan(
@@ -134,7 +161,7 @@ def auto_fori_loop(
             ).factor
             return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
-        closed, out_shape = _trace_fori_loop(lower, upper, body_fun, init_val, rolled)
+        closed, flat_in, out_tree = _trace_fori_loop(lower, upper, body_fun, init_val, rolled)
         factor = engine.decide(
             rolled, (init_val,), trip_count=stop - start, loop_kind="fori_loop",
             B=B, R=R, throughput_only=throughput_only, closed_jaxpr=closed, **hints,
@@ -143,7 +170,6 @@ def auto_fori_loop(
         if len(eqns) == 1 and eqns[0].primitive.name == "scan" and "unroll" in eqns[0].params:
             scan_eqn = eqns[0]
             j = closed.jaxpr
-            flat_in = jax.tree.leaves(init_val)
             env = dict(zip(j.constvars, closed.consts, strict=True))
             env.update(zip(j.invars, flat_in, strict=True))
             scan_in = [v.val if isinstance(v, core.Literal) else env[v] for v in scan_eqn.invars]
@@ -151,7 +177,7 @@ def auto_fori_loop(
             scan_out = scan_eqn.primitive.bind(*scan_in, **params)
             env.update(zip(scan_eqn.outvars, scan_out, strict=True))
             flat_out = [v.val if isinstance(v, core.Literal) else env[v] for v in j.outvars]
-            return jax.tree.unflatten(jax.tree.structure(out_shape), flat_out)
+            return jax.tree.unflatten(out_tree, flat_out)
         return lax.fori_loop(lower, upper, body_fun, init_val, unroll=factor)
 
     factor = engine.decide(

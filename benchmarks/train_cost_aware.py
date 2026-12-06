@@ -109,15 +109,25 @@ def main(argv=None):
                         help="path to the generated .npz model (default: %(default)s)")
     parser.add_argument("--quick", action="store_true", help="use a small smoke-test workload set")
     parser.add_argument("--repeats", type=int, help="fresh measurement processes (default: 3, or 1 with --quick)")
+    parser.add_argument("--skip-validation", action="store_true",
+                        help="skip measuring and replaying the validation split for faster calibration")
+    parser.add_argument("--save-measurements", type=Path,
+                        help="optional JSON path to cache aggregated CPU timings for fast re-fitting")
+    parser.add_argument("--from-measurements", type=Path,
+                        help="fit directly from a cached measurements JSON file instead of running workers")
+    parser.add_argument("--jobs", type=int, default=-1,
+                        help="parallel worker count for model fitting (-1 uses all cores; 1 is serial)")
     parser.add_argument("--worker", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.from_measurements is not None and args.repeats is not None:
+        parser.error("--repeats cannot be combined with --from-measurements")
     repeats = args.repeats if args.repeats is not None else (1 if args.quick else REPEATS)
     if repeats < 1:
         parser.error("--repeats must be at least 1")
     settings = _settings(args.quick)
     if args.worker is not None:
         # Only the parent starts workers, with the CPU backend selected.
-        combined = settings["train"] + settings["validation"]
+        combined = settings["train"] if args.skip_validation else settings["train"] + settings["validation"]
         print(json.dumps(measure(combined, args.worker, feature_block=rich_fori_features)))
         return 0
 
@@ -134,29 +144,54 @@ def main(argv=None):
     except ModuleNotFoundError as error:
         parser.error(f"{error}. From the repository root, install with uv pip install -e '.[train]'.")
 
-    print(f"Training target: {json.dumps(host())}", flush=True)
-    cmd = [sys.executable, "-m", __spec__.name]
-    if args.quick:
-        cmd.append("--quick")
-    runs = []
-    for repeat in range(repeats):
-        print(f"Measuring process {repeat + 1}/{repeats} "
-              f"({sum(map(len, settings.values()))} configurations × {len(FACTORS)} factors)", flush=True)
-        try:
-            raw = subprocess.check_output(
-                [*cmd, "--worker", str(repeat)], text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
-            )
-        except subprocess.CalledProcessError as error:
-            parser.exit(1, f"CPU measurement process {repeat + 1} exited with status {error.returncode}.\n")
-        runs.append(json.loads(raw))
+    if args.from_measurements is not None:
+        cached = json.loads(args.from_measurements.read_text())
+        train = cached["train"]
+        train_costs = np.asarray(cached["train_costs"], dtype=float)
+        validation = cached.get("validation")
+        val_raw = cached.get("validation_costs")
+        validation_costs = None if val_raw is None else np.asarray(val_raw, dtype=float)
+        if not args.quick:
+            print(f"Loaded {len(train)} training configurations from {args.from_measurements}", flush=True)
+    else:
+        print(f"Training target: {json.dumps(host())}", flush=True)
+        cmd = [sys.executable, "-m", __spec__.name]
+        if args.quick:
+            cmd.append("--quick")
+        if args.skip_validation:
+            cmd.append("--skip-validation")
+        runs = []
+        n_cfg = len(settings["train"]) if args.skip_validation else sum(map(len, settings.values()))
+        for repeat in range(repeats):
+            print(f"Measuring process {repeat + 1}/{repeats} "
+                  f"({n_cfg} configurations × {len(FACTORS)} factors)", flush=True)
+            try:
+                raw = subprocess.check_output(
+                    [*cmd, "--worker", str(repeat)], text=True, env={**os.environ, "JAX_PLATFORMS": "cpu"},
+                )
+            except subprocess.CalledProcessError as error:
+                parser.exit(1, f"CPU measurement process {repeat + 1} exited with status {error.returncode}.\n")
+            runs.append(json.loads(raw))
 
-    train_names = {spec.name for spec, _, _ in settings["train"]}
-    train, train_costs = _aggregate(
-        [[row for row in run if row["workload"] in train_names] for run in runs], settings["train"],
-    )
-    validation, validation_costs = _aggregate(
-        [[row for row in run if row["workload"] not in train_names] for run in runs], settings["validation"],
-    )
+        train_names = {spec.name for spec, _, _ in settings["train"]}
+        train, train_costs = _aggregate(
+            [[row for row in run if row["workload"] in train_names] for run in runs], settings["train"],
+        )
+        if args.skip_validation:
+            validation, validation_costs = None, None
+        else:
+            validation, validation_costs = _aggregate(
+                [[row for row in run if row["workload"] not in train_names] for run in runs], settings["validation"],
+            )
+        if args.save_measurements is not None:
+            args.save_measurements.parent.mkdir(parents=True, exist_ok=True)
+            args.save_measurements.write_text(json.dumps({
+                "train": train,
+                "train_costs": train_costs.tolist(),
+                "validation": validation,
+                "validation_costs": None if validation_costs is None else validation_costs.tolist(),
+            }))
+
     digest = sha256(json.dumps(train, sort_keys=True).encode())
     digest.update(train_costs.tobytes())
     digest.update(sklearn_version.encode())
@@ -166,8 +201,9 @@ def main(argv=None):
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as temp:
             staged = Path(temp) / output.name
-            export_cost_aware_model(pd.DataFrame(train), train_costs, staged, version=version)
-            _validate(CostAwareForiPredictor.load(staged), validation, validation_costs)
+            export_cost_aware_model(pd.DataFrame(train), train_costs, staged, version=version, n_jobs=args.jobs)
+            if validation is not None and validation_costs is not None and not args.skip_validation:
+                _validate(CostAwareForiPredictor.load(staged), validation, validation_costs)
             staged.replace(output)
     except OSError as error:
         parser.exit(1, f"Could not save the model to {output}: {error.strerror}.\n")

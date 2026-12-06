@@ -381,3 +381,49 @@ def test_legacy_160_predictor_compatibility(tmp_path):
     )
     preds = legacy.predict_candidates(row)
     assert set(preds) == set(FACTORS)
+
+
+def test_v2_model_structures_and_legacy_v1_8_forest_compatibility(tmp_path):
+    packaged = CostAwareForiPredictor.load()
+    assert packaged.v2_format is True
+    assert packaged.w1_lin_w is not None
+    assert packaged.w1_lin_wt == pytest.approx(0.10)
+    assert set(packaged.forests) == {
+        "cold_hgb", "cold_et", "w1_hgb", "w1_et", "wr_hgb", "wr_rf", "q80_hgb", "harm_hgb", "harm_rf",
+    }
+
+    # Verify v1 (8-forest, base_width=169) archives load cleanly alongside v2.
+    with np.load(DATA_PATH, allow_pickle=False) as archive:
+        v1_payload = {
+            k: archive[k]
+            for k in archive.files
+            if not k.startswith(("wr_rf_", "harm_rf_", "w1_lin_"))
+        }
+    v1_payload["wr_et_left"] = v1_payload["cold_et_left"]
+    v1_payload["wr_et_right"] = v1_payload["cold_et_right"]
+    v1_payload["wr_et_feat"] = v1_payload["cold_et_feat"]
+    v1_payload["wr_et_thresh"] = v1_payload["cold_et_thresh"]
+    v1_payload["wr_et_value"] = v1_payload["cold_et_value"][:, :3]
+    v1_payload["wr_et_roots"] = v1_payload["cold_et_roots"]
+    v1_payload["wr_et_base"] = np.zeros((3,), dtype=np.float32)
+    v1_payload["wr_et_mode"] = np.array("median")
+    v1_payload["wr_et_depth"] = v1_payload["cold_et_depth"]
+
+    v1_path = tmp_path / "legacy_v1_169.npz"
+    np.savez(v1_path, **v1_payload)
+    v1_model = CostAwareForiPredictor.load(v1_path)
+    assert v1_model.v2_format is False
+    assert v1_model.legacy_160 is False
+    assert v1_model._fused_groups is not None
+
+    spec, variant, trip = wf_settings("test")[0]
+    wl = spec.build(trip, 1, variant)
+    row = extract_features(
+        wl.fn, wl.args, trip_count=trip, loop_kind="fori_loop", factor=1, feature_block=rich_fori_features,
+    )
+    fused = v1_model.predict_candidates(row)
+    v1_model._fused_groups = None
+    unfused = v1_model.predict_candidates(row)
+    for factor in FACTORS:
+        assert fused[factor].log_cold_ms == pytest.approx(unfused[factor].log_cold_ms, abs=1e-6)
+        assert fused[factor].log_warm_us == pytest.approx(unfused[factor].log_warm_us, abs=1e-6)

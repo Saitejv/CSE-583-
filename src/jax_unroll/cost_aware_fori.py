@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import math
+import os
 import re
 import struct
 from io import BytesIO
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zipfile import ZIP_STORED, ZipFile
@@ -105,6 +107,43 @@ _FOREST_NAMES: tuple[str, ...] = (
     "wr_hgb", "wr_et",
     "q80_hgb", "harm_hgb",
 )
+_V2_FOREST_NAMES: tuple[str, ...] = (
+    "cold_hgb", "cold_et",
+    "w1_hgb", "w1_et",
+    "wr_hgb", "wr_rf",
+    "q80_hgb", "harm_hgb", "harm_rf",
+)
+_STACK_COLS: tuple[str, ...] = (
+    "trip_count", "num_equations", "intermediate_bytes",
+    "carry_slice_count", "carry_concatenate_count",
+    "max_transcendental_elems", "n_gather_stream",
+    "n_seq_index", "index_gather_count", "eq_dot",
+)
+_RATIO_COLS: tuple[str, ...] = (
+    "trip_count", "num_equations", "carry_bytes", "bytes_moved_proxy",
+    "carry_slice_count", "carry_concatenate_count", "max_carry_array_bytes",
+    "const_bytes", "stream_slice_elems", "transcendental_elems",
+    "n_transcendental", "flops_proxy", "div_rem_elems",
+    "max_transcendental_elems", "eq_dot", "eq_reduce",
+    "index_gather_count", "index_scatter_count", "index_scatter_add_count",
+    "n_cheap_arith", "n_cmp_select", "n_bitwise", "n_mutate_index",
+    "n_rand_gather", "n_seq_index", "vec_div_rem", "scalar_div_rem",
+    "n_broadcast", "scalar_eqns", "n_select_vec", "n_roll_like_jits",
+    "n_dyn_slice_carry", "last_dim_max", "max_const_lead_dim",
+    "carry_slice_bytes", "total_op_elems", "vec_arith_elems",
+    "carry_updated_bytes", "carry_dependency_bytes", "carry_to_carry_max_depth",
+    "longest_path", "total_op_bytes", "carry_elements", "intermediate_bytes",
+    "carry_dependency_pairs", "num_carry", "n_unique_prims",
+    "arithmetic_intensity_proxy", "n_cond_nested", "carry_max_elems",
+    "reduce_elems", "n_gather_stream",
+)
+_LOG_GETTER = itemgetter(*_LOG_COLS)
+_RAW_GETTER = itemgetter(*_RAW_COLS)
+_RATIO_GETTER = itemgetter(*_RATIO_COLS)
+_STACK_GETTER = itemgetter(*_STACK_COLS)
+_EOCD_SIG = b"PK\x05\x06"
+_ZIP_CD_HDR = struct.Struct("<4s6H3I5H2I")
+_ZIP_EOCD_TAIL = struct.Struct("<4H2IH")
 
 
 def rich_fori_features(loop: LoopBody) -> dict[str, Any]:
@@ -245,6 +284,8 @@ def _rich_fori_features(loop: LoopBody) -> dict[str, Any]:
         for eqn in eqns:
             p = eqn.primitive.name
             params = eqn.params
+            eqn_invars = eqn.invars
+            eqn_outvars = eqn.outvars
             if p in ("jit", "pjit") and "jaxpr" in params:
                 n_jit_calls += 1
                 sub = _as_jaxpr(params["jaxpr"])
@@ -266,9 +307,18 @@ def _rich_fori_features(loop: LoopBody) -> dict[str, Any]:
             if p in ("cond", "while", "scan"):
                 n_cond_nested += 1
             out_elems = out_bytes = 0
-            for value in eqn.outvars:
-                b, e, _, _, _ = _aval_metrics(value.aval)
-                out_elems += e
+            for value in eqn_outvars:
+                aval = value.aval
+                try:
+                    elems = aval.size
+                    itemsize = aval.dtype.itemsize
+                    if type(elems) is int and type(itemsize) is int:
+                        b = elems * itemsize
+                    else:
+                        b, elems, _, _, _ = _aval_metrics(aval)
+                except Exception:
+                    b, elems, _, _, _ = _aval_metrics(aval)
+                out_elems += elems
                 out_bytes += b
             if out_elems > max_op_elems:
                 max_op_elems = out_elems
@@ -324,22 +374,22 @@ def _rich_fori_features(loop: LoopBody) -> dict[str, Any]:
             elif p in seqi:
                 n_seq_index += 1
                 stream_slice_elems += out_elems
-                if eqn.invars and id(eqn.invars[0]) in carry_var_ids:
+                if eqn_invars and id(eqn_invars[0]) in carry_var_ids:
                     n_dyn_slice_carry += 1
             elif p in muti:
                 n_mutate_index += 1
-                if eqn.invars and id(eqn.invars[0]) in carry_var_ids:
+                if eqn_invars and id(eqn_invars[0]) in carry_var_ids:
                     n_dyn_update_carry += 1
             elif p in randg:
                 n_rand_gather += 1
-                if eqn.invars and id(eqn.invars[0]) in const_var_ids and eqn.invars[0].aval.shape:
+                if eqn_invars and id(eqn_invars[0]) in const_var_ids and eqn_invars[0].aval.shape:
                     n_gather_stream += 1
                 else:
                     n_gather_table += 1
             elif p in ("dot", "dot_general"):
                 dot_elems += out_elems
             elif p.startswith("reduce_") or p in ("argmax", "argmin"):
-                for v in eqn.invars:
+                for v in eqn_invars:
                     reduce_elems += _aval_elements(v.aval)
             elif p in shpm:
                 n_shape_move += 1
@@ -599,12 +649,77 @@ def _row_offsets(n_rows: int, n_cols: int) -> np.ndarray:
     return arr
 
 
+def _parse_npy_entry(mv: memoryview, offset: int) -> np.ndarray | None:
+    if mv[offset : offset + 6] != b"\x93NUMPY":
+        return None
+    maj = mv[offset + 6]
+    if maj == 1:
+        hlen = int.from_bytes(mv[offset + 8 : offset + 10], "little")
+        dpos = offset + 10 + hlen
+        hdr_bytes = bytes(mv[offset + 10 : dpos])
+    elif maj in (2, 3):
+        hlen = int.from_bytes(mv[offset + 8 : offset + 12], "little")
+        dpos = offset + 12 + hlen
+        hdr_bytes = bytes(mv[offset + 12 : dpos])
+    else:
+        return None
+    hdr_s = hdr_bytes.decode("latin1")
+    m = _NPY_HEADER_RE.match(hdr_s)
+    if m is not None:
+        descr, shape_s = m.group(1), m.group(2)
+        shape = tuple(int(p) for p in shape_s.split(",") if p.strip()) if shape_s else ()
+        fortran = False
+    else:
+        parsed = ast.literal_eval(hdr_s)
+        descr = parsed["descr"]
+        fortran = parsed["fortran_order"]
+        shape = parsed["shape"]
+    if fortran:
+        return None
+    dt = np.dtype(descr)
+    if dt.hasobject:
+        return None
+    return np.frombuffer(mv, dtype=dt, count=math.prod(shape), offset=dpos).reshape(shape)
+
+
+def _read_zip_stored_npz(raw: bytes, mv: memoryview) -> dict[str, np.ndarray] | None:
+    eocd_pos = raw.rfind(_EOCD_SIG, max(0, len(raw) - 65557))
+    if eocd_pos < 0:
+        return None
+    disk_no, cd_disk, n_disk, n_total, cd_size, cd_offset, _ = _ZIP_EOCD_TAIL.unpack_from(mv, eocd_pos + 4)
+    if disk_no != 0 or cd_disk != 0 or n_disk != n_total or cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+        return None
+    arrays: dict[str, np.ndarray] = {}
+    pos = cd_offset
+    cd_end = cd_offset + cd_size
+    while pos < cd_end:
+        sig, _, _, flag, comp, _, _, _, _, _, nlen, elen, clen, _, _, _, lhoff = _ZIP_CD_HDR.unpack_from(mv, pos)
+        if sig != b"PK\x01\x02":
+            return None
+        name_bytes = bytes(mv[pos + 46 : pos + 46 + nlen])
+        pos += 46 + nlen + elen + clen
+        if not name_bytes.endswith(b".npy"):
+            continue
+        if comp != ZIP_STORED or (flag & 0x08):
+            return None
+        lsig, _, _, _, _, _, _, _, _, lnlen, lelen = _ZIP_LOCAL_HDR.unpack_from(mv, lhoff)
+        if lsig != b"PK\x03\x04":
+            return None
+        arr = _parse_npy_entry(mv, lhoff + 30 + lnlen + lelen)
+        if arr is None:
+            return None
+        arrays[name_bytes[:-4].decode("utf-8")] = arr
+    return arrays
+
+
 def _read_npz_arrays(path: Path) -> dict[str, np.ndarray]:
     """Load an .npz archive using zero-copy frombuffer for uncompressed .npy entries."""
     raw = path.read_bytes()
     mv = memoryview(raw)
+    fast = _read_zip_stored_npz(raw, mv)
+    if fast is not None:
+        return fast
     arrays: dict[str, np.ndarray] = {}
-    match_hdr = _NPY_HEADER_RE.match
     with ZipFile(BytesIO(raw)) as archive:
         for info in archive.infolist():
             name = info.filename
@@ -615,39 +730,10 @@ def _read_npz_arrays(path: Path) -> dict[str, np.ndarray]:
                 off = info.header_offset
                 sig, _, _, _, _, _, _, _, _, nlen, elen = _ZIP_LOCAL_HDR.unpack_from(mv, off)
                 if sig == b"PK\x03\x04":
-                    pos = off + 30 + nlen + elen
-                    if mv[pos : pos + 6] == b"\x93NUMPY":
-                        maj = mv[pos + 6]
-                        if maj == 1:
-                            hlen = int.from_bytes(mv[pos + 8 : pos + 10], "little")
-                            dpos = pos + 10 + hlen
-                            hdr_bytes = bytes(mv[pos + 10 : dpos])
-                        elif maj in (2, 3):
-                            hlen = int.from_bytes(mv[pos + 8 : pos + 12], "little")
-                            dpos = pos + 12 + hlen
-                            hdr_bytes = bytes(mv[pos + 12 : dpos])
-                        else:
-                            hdr_bytes = b""
-                            dpos = 0
-                        if hdr_bytes:
-                            hdr_s = hdr_bytes.decode("latin1")
-                            m = match_hdr(hdr_s)
-                            if m is not None:
-                                descr, shape_s = m.group(1), m.group(2)
-                                shape = tuple(int(p) for p in shape_s.split(",") if p.strip()) if shape_s else ()
-                                fortran = False
-                            else:
-                                parsed = ast.literal_eval(hdr_s)
-                                descr = parsed["descr"]
-                                fortran = parsed["fortran_order"]
-                                shape = parsed["shape"]
-                            dt = np.dtype(descr)
-                            if not fortran and not dt.hasobject:
-                                count = math.prod(shape)
-                                arrays[key] = np.frombuffer(
-                                    mv, dtype=dt, count=count, offset=dpos,
-                                ).reshape(shape)
-                                continue
+                    arr = _parse_npy_entry(mv, off + 30 + nlen + elen)
+                    if arr is not None:
+                        arrays[key] = arr
+                        continue
             if info.file_size <= 256 * 1024:
                 arrays[key] = np.lib.format.read_array(BytesIO(archive.read(info)), allow_pickle=False)
             else:
@@ -658,161 +744,118 @@ def _read_npz_arrays(path: Path) -> dict[str, np.ndarray]:
 
 def row_to_array(row: Mapping[str, Any]) -> np.ndarray:
     """Convert one feature mapping into a 1D float64 vector matching `frame_to_matrix`."""
-    isfinite = math.isfinite
+    n_log = len(_LOG_COLS)
+    n_raw = len(_RAW_COLS)
+    try:
+        x_log = np.asarray(_LOG_GETTER(row), dtype=np.float64)
+        x_raw = np.asarray(_RAW_GETTER(row), dtype=np.float64)
+        rat_vals = _RATIO_GETTER(row)
+        x_rat = np.asarray(rat_vals, dtype=np.float64)
+    except (KeyError, TypeError, ValueError):
+        return _row_to_array_fallback(row)
+
+    trip = float(rat_vals[0])
+    if (
+        not np.isfinite(x_log).all()
+        or not np.isfinite(x_raw).all()
+        or not np.isfinite(x_rat).all()
+        or not (math.isfinite(trip) and trip > 0.0)
+    ):
+        return _row_to_array_fallback(row)
+
+    out = np.empty(_BASE_WIDTH, dtype=np.float64)
+    np.maximum(x_log, 0.0, out=out[:n_log])
+    np.log1p(out[:n_log], out=out[:n_log])
+    out[n_log : n_log + n_raw] = x_raw
+
     log1p = math.log1p
-    vals: list[float] = []
-    append = vals.append
-    finite = True
-    for k in _LOG_COLS:
-        v = float(row[k])
-        if isfinite(v):
-            append(log1p(v) if v > 0.0 else 0.0)
-        else:
-            append(0.0)
-            finite = False
-    for k in _RAW_COLS:
-        v = float(row[k])
-        if isfinite(v):
-            append(v)
-        else:
-            append(0.0)
-            finite = False
-    trip = float(row["trip_count"])
-    if finite and isfinite(trip) and trip > 0.0:
-        neq = float(row["num_equations"])
-        if neq < 1.0:
-            neq = 1.0
-        cbytes = float(row["carry_bytes"])
-        if cbytes < 1.0:
-            cbytes = 1.0
-        bmov = float(row["bytes_moved_proxy"])
-        if bmov < 1.0:
-            bmov = 1.0
-        cs = float(row["carry_slice_count"])
-        ccat = float(row["carry_concatenate_count"])
-        max_cb = float(row["max_carry_array_bytes"])
-        if max_cb < 1.0:
-            max_cb = 1.0
-        const_b = float(row["const_bytes"])
-        stream_elems = float(row["stream_slice_elems"])
-        if stream_elems < 1.0:
-            stream_elems = 1.0
-        tr_elems = float(row["transcendental_elems"])
-        n_tr = float(row["n_transcendental"])
-        if n_tr < 1.0:
-            n_tr = 1.0
-        flops = float(row["flops_proxy"])
-        div_elems = float(row["div_rem_elems"])
-        max_tr = float(row["max_transcendental_elems"])
-        dot = float(row["eq_dot"])
-        red = float(row["eq_reduce"])
-        ig = float(row["index_gather_count"])
-        isc = float(row["index_scatter_count"])
-        isa = float(row["index_scatter_add_count"])
-        n_trans = float(row["n_transcendental"])
-        n_cheap = float(row["n_cheap_arith"])
-        n_cmp = float(row["n_cmp_select"])
-        n_bit = float(row["n_bitwise"])
-        n_mut = float(row["n_mutate_index"])
-        n_rgath = float(row["n_rand_gather"])
-        n_seq = float(row["n_seq_index"])
-        vdiv = float(row["vec_div_rem"])
-        sdiv = float(row["scalar_div_rem"])
-        nbcast = float(row["n_broadcast"])
-        seqns = float(row["scalar_eqns"])
-        nsel_v = float(row["n_select_vec"])
-        n_roll = float(row["n_roll_like_jits"])
-        n_dsc = float(row["n_dyn_slice_carry"])
-        ldmax = float(row["last_dim_max"])
-        mcldim = float(row["max_const_lead_dim"])
-        csl_bytes = float(row["carry_slice_bytes"])
-        total_elems = float(row["total_op_elems"])
-        vec_arith = float(row["vec_arith_elems"])
-        cupd = float(row["carry_updated_bytes"])
-        cdep = float(row["carry_dependency_bytes"])
-        cdepth = float(row["carry_to_carry_max_depth"])
-        lpath = float(row["longest_path"])
-        if lpath < 1.0:
-            lpath = 1.0
-        top_bytes = float(row["total_op_bytes"])
-        celems = float(row["carry_elements"])
-        ib = float(row["intermediate_bytes"])
-        cdep_p = float(row["carry_dependency_pairs"])
-        ncarry = float(row["num_carry"])
-        if ncarry < 1.0:
-            ncarry = 1.0
-        nup = float(row["n_unique_prims"])
-        aip = float(row["arithmetic_intensity_proxy"])
-        ncond = float(row["n_cond_nested"])
-        cmax = float(row["carry_max_elems"])
-        rede = float(row["reduce_elems"])
-        ngath = float(row["n_gather_stream"])
+    (
+        trip, neq_raw, cbytes_raw, bmov_raw, cs, ccat, max_cb_raw, const_b,
+        stream_raw, tr_elems, n_tr_raw, flops, div_elems, max_tr, dot, red,
+        ig, isc, isa, n_cheap, n_cmp, n_bit, n_mut, n_rgath, n_seq, vdiv, sdiv,
+        nbcast, seqns, nsel_v, n_roll, n_dsc, ldmax, mcldim, csl_bytes,
+        total_elems, vec_arith, cupd, cdep, cdepth, lpath_raw, top_bytes, celems,
+        ib, cdep_p, ncarry_raw, nup, aip, ncond, cmax, rede, ngath,
+    ) = map(float, rat_vals)
+    neq = 1.0 if neq_raw < 1.0 else neq_raw
+    cbytes = 1.0 if cbytes_raw < 1.0 else cbytes_raw
+    bmov = 1.0 if bmov_raw < 1.0 else bmov_raw
+    max_cb = 1.0 if max_cb_raw < 1.0 else max_cb_raw
+    stream_elems = 1.0 if stream_raw < 1.0 else stream_raw
+    n_tr = 1.0 if n_tr_raw < 1.0 else n_tr_raw
+    lpath = 1.0 if lpath_raw < 1.0 else lpath_raw
+    ncarry = 1.0 if ncarry_raw < 1.0 else ncarry_raw
+    trans_size = tr_elems / n_tr
+    wflops = flops + 20.0 * tr_elems + 8.0 * div_elems
+    ccat_pos = 1.0 if ccat < 1.0 else ccat
+    inv_neq = 1.0 / neq
+    inv_cbytes = 1.0 / cbytes
+    inv_bmov = 1.0 / bmov
 
-        trans_size = tr_elems / n_tr
-        wflops = flops + 20.0 * tr_elems + 8.0 * div_elems
-        ccat_pos = 1.0 if ccat < 1.0 else ccat
-        inv_neq = 1.0 / neq
-        inv_cbytes = 1.0 / cbytes
-        inv_bmov = 1.0 / bmov
-        vals.extend((
-            n_trans * inv_neq,
-            trans_size,
-            log1p(trans_size),
-            1.0 if max_tr >= 16.0 else 0.0,
-            1.0 if (max_tr >= 32.0 and dot == 0.0 and red == 0.0) else 0.0,
-            (n_cheap + n_cmp + n_bit) * inv_neq,
-            (n_mut + n_rgath + cs + ccat) * inv_neq,
-            (dot + red) * inv_neq,
-            n_seq * inv_neq,
-            vdiv * inv_neq,
-            sdiv * inv_neq,
-            nbcast * inv_neq,
-            seqns * inv_neq,
-            nsel_v * inv_neq,
-            1.0 if (cs > 0.0 and ccat == 0.0) else 0.0,
-            1.0 if (cs >= 2.0 and ccat >= 1.0) else 0.0,
-            1.0 if (cs >= 2.0 * ccat_pos and ccat >= 1.0) else 0.0,
-            1.0 if n_roll > 0.0 else 0.0,
-            1.0 if n_dsc > 0.0 else 0.0,
-            1.0 if cbytes <= 256.0 else 0.0,
-            1.0 if cbytes <= 64.0 else 0.0,
-            log1p(cbytes / 16.0),
-            1.0 if (ldmax % 4.0) == 0.0 else 0.0,
-            1.0 if (n_seq > 0.0 and ig == 0.0 and isc == 0.0 and isa == 0.0 and dot == 0.0 and red == 0.0 and cs == 0.0 and max_tr < 16.0) else 0.0,
-            1.0 if mcldim == trip else 0.0,
-            log1p(csl_bytes / max_cb),
-            log1p(tr_elems * inv_cbytes),
-            log1p(wflops * inv_neq),
-            log1p(wflops * inv_bmov),
-            log1p(wflops * inv_cbytes),
-            log1p(wflops),
-            log1p(trip * wflops),
-            log1p(trip * total_elems),
-            log1p(trip * bmov),
-            log1p((const_b / trip) * inv_cbytes),
-            log1p(vec_arith / stream_elems),
-            cupd * inv_cbytes,
-            cdep * inv_cbytes,
-            cdepth / lpath,
-            top_bytes * inv_bmov,
-            (trip % 8.0) / 8.0,
-            (trip % 4.0) / 4.0,
-            trip % 2.0,
-            log1p(celems * inv_neq),
-            log1p(ib) if ib > 0.0 else 0.0,
-            log1p(div_elems) if div_elems > 0.0 else 0.0,
-            cdep_p / ncarry,
-            nup * inv_neq,
-            log1p(aip) if aip > 0.0 else 0.0,
-            1.0 if ncond > 0.0 else 0.0,
-            log1p(cmax) if cmax > 0.0 else 0.0,
-            log1p(rede) if rede > 0.0 else 0.0,
-            ngath * inv_neq,
-        ))
-        return np.asarray(vals, dtype=np.float64)
+    r_start = n_log + n_raw
+    out[r_start : r_start + _N_RATIO_COLS] = (
+        n_tr_raw * inv_neq,
+        trans_size,
+        log1p(trans_size),
+        1.0 if max_tr >= 16.0 else 0.0,
+        1.0 if (max_tr >= 32.0 and dot == 0.0 and red == 0.0) else 0.0,
+        (n_cheap + n_cmp + n_bit) * inv_neq,
+        (n_mut + n_rgath + cs + ccat) * inv_neq,
+        (dot + red) * inv_neq,
+        n_seq * inv_neq,
+        vdiv * inv_neq,
+        sdiv * inv_neq,
+        nbcast * inv_neq,
+        seqns * inv_neq,
+        nsel_v * inv_neq,
+        1.0 if (cs > 0.0 and ccat == 0.0) else 0.0,
+        1.0 if (cs >= 2.0 and ccat >= 1.0) else 0.0,
+        1.0 if (cs >= 2.0 * ccat_pos and ccat >= 1.0) else 0.0,
+        1.0 if n_roll > 0.0 else 0.0,
+        1.0 if n_dsc > 0.0 else 0.0,
+        1.0 if cbytes <= 256.0 else 0.0,
+        1.0 if cbytes <= 64.0 else 0.0,
+        log1p(cbytes / 16.0),
+        1.0 if (ldmax % 4.0) == 0.0 else 0.0,
+        1.0 if (n_seq > 0.0 and ig == 0.0 and isc == 0.0 and isa == 0.0 and dot == 0.0 and red == 0.0 and cs == 0.0 and max_tr < 16.0) else 0.0,
+        1.0 if mcldim == trip else 0.0,
+        log1p(csl_bytes / max_cb),
+        log1p(tr_elems * inv_cbytes),
+        log1p(wflops * inv_neq),
+        log1p(wflops * inv_bmov),
+        log1p(wflops * inv_cbytes),
+        log1p(wflops),
+        log1p(trip * wflops),
+        log1p(trip * total_elems),
+        log1p(trip * bmov),
+        log1p((const_b / trip) * inv_cbytes),
+        log1p(vec_arith / stream_elems),
+        cupd * inv_cbytes,
+        cdep * inv_cbytes,
+        cdepth / lpath,
+        top_bytes * inv_bmov,
+        (trip % 8.0) / 8.0,
+        (trip % 4.0) / 4.0,
+        trip % 2.0,
+        log1p(celems * inv_neq),
+        log1p(ib) if ib > 0.0 else 0.0,
+        log1p(div_elems) if div_elems > 0.0 else 0.0,
+        cdep_p / ncarry,
+        nup * inv_neq,
+        log1p(aip) if aip > 0.0 else 0.0,
+        1.0 if ncond > 0.0 else 0.0,
+        log1p(cmax) if cmax > 0.0 else 0.0,
+        log1p(rede) if rede > 0.0 else 0.0,
+        ngath * inv_neq,
+    )
+    return out
 
+
+def _row_to_array_fallback(row: Mapping[str, Any]) -> np.ndarray:
     g = lambda k: float(row[k])
+    trip = float(row["trip_count"])
     x_log = np.fromiter(map(row.__getitem__, _LOG_COLS), dtype=float, count=len(_LOG_COLS))
+    np.nan_to_num(x_log, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     np.maximum(x_log, 0.0, out=x_log)
     np.log1p(x_log, out=x_log)
     x_raw = np.fromiter(map(row.__getitem__, _RAW_COLS), dtype=float, count=len(_RAW_COLS))
@@ -856,53 +899,37 @@ def stack_factor_rows(X: np.ndarray, row_or_frame: Any, factors: Sequence[int]) 
         raise ValueError("at least one unroll factor is required")
 
     if X.ndim == 1:
-        trip = float(row_or_frame["trip_count"])
-        eq = float(row_or_frame["num_equations"])
-        ib = float(row_or_frame["intermediate_bytes"])
-        cs = float(row_or_frame["carry_slice_count"])
-        ccat = float(row_or_frame["carry_concatenate_count"])
+        trip, eq, ib, cs, ccat, max_tr, n_gs, n_seq, ig, dot = map(float, _STACK_GETTER(row_or_frame))
         stencil = 1.0 if (cs >= 2.0 and ccat >= 1.0) else 0.0
-        vec_trans = 1.0 if float(row_or_frame["max_transcendental_elems"]) >= 32.0 else 0.0
-        stream_gather = 1.0 if float(row_or_frame["n_gather_stream"]) > 0.0 else 0.0
-        seq_clean = (
-            1.0
-            if (
-                float(row_or_frame["n_seq_index"]) > 0.0
-                and float(row_or_frame["index_gather_count"]) == 0.0
-                and float(row_or_frame["eq_dot"]) == 0.0
-                and cs == 0.0
-            )
-            else 0.0
-        )
+        vec_trans = 1.0 if max_tr >= 32.0 else 0.0
+        stream_gather = 1.0 if n_gs > 0.0 else 0.0
+        seq_clean = 1.0 if (n_seq > 0.0 and ig == 0.0 and dot == 0.0 and cs == 0.0) else 0.0
         num_features = X.shape[0]
         width = num_features + _N_FACTOR_COLS
         rows = np.empty((n_factors, width), dtype=np.result_type(X, float))
         rows[:, :num_features] = X
         log1p = math.log1p
         log2_map = _FACTOR_LOGS
-        for idx, factor in enumerate(factors):
-            u = float(factor)
-            lu = log2_map.get(factor)
-            if lu is None:
-                lu = math.log2(factor)
-            rem = trip % u
-            chunks = trip // u
-            base = num_features
-            rows[idx, base] = u
-            rows[idx, base + 1] = lu
-            rows[idx, base + 2] = 1.0 if rem > 0.0 else 0.0
-            rows[idx, base + 3] = rem / u
-            rows[idx, base + 4] = log1p(chunks)
-            rows[idx, base + 5] = log1p(eq * u)
-            rows[idx, base + 6] = log1p(ib * u)
-            rows[idx, base + 7] = u * seq_clean
-            rows[idx, base + 8] = u * stencil
-            rows[idx, base + 9] = u * vec_trans
-            rows[idx, base + 10] = u * stream_gather
-            rows[idx, base + 11] = 1.0 if rem == 0.0 else 0.0
-            rows[idx, base + 12] = 1.0 if (eq * u) <= 64.0 else 0.0
-            rows[idx, base + 13] = 1.0 if chunks <= 8.0 else 0.0
-            rows[idx, base + 14] = log1p(rem * eq)
+        rows[:, num_features:] = [
+            (
+                u := float(factor),
+                log2_map[factor] if factor in log2_map else math.log2(factor),
+                1.0 if (rem := trip % u) > 0.0 else 0.0,
+                rem / u,
+                log1p(chunks := trip // u),
+                log1p(eq * u),
+                log1p(ib * u),
+                u * seq_clean,
+                u * stencil,
+                u * vec_trans,
+                u * stream_gather,
+                1.0 if rem == 0.0 else 0.0,
+                1.0 if (eq * u) <= 64.0 else 0.0,
+                1.0 if chunks <= 8.0 else 0.0,
+                log1p(rem * eq),
+            )
+            for factor in factors
+        ]
         return rows
 
     col = lambda k: row_or_frame[k].to_numpy(dtype=float)
@@ -971,12 +998,29 @@ def _finalize_branchless(
     return left, right, feat, depth
 
 
+def _build_dbl_layout(
+    feat: np.ndarray,
+    thresh: np.ndarray,
+    left: np.ndarray,
+    right: np.ndarray,
+    leaf_vals: np.ndarray,
+    root_splits: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute interleaved 2*child lookup arrays so each depth step needs one gather."""
+    n = len(left)
+    lr_dbl = np.empty(2 * n, dtype=np.intp)
+    lr_dbl[0::2] = right * 2
+    lr_dbl[1::2] = left * 2
+    rf, rt, rl, rr = root_splits
+    return lr_dbl, np.repeat(feat, 2), np.repeat(thresh, 2), np.repeat(leaf_vals, 2, axis=0), rf, rt, rl * 2, rr * 2
+
+
 class _PackedForest:
-    """Zero-dependency branchless vectorized evaluator for HistGBDT and ExtraTrees ensembles."""
+    """Zero-dependency branchless vectorized evaluator for HistGBDT and Tree Ensembles."""
 
     __slots__ = (
         "left", "right", "feat", "thresh", "value", "roots", "base", "mode", "depth",
-        "root_splits",
+        "root_splits", "_row_off_cache", "_dbl",
     )
 
     def __init__(
@@ -1006,8 +1050,48 @@ class _PackedForest:
             self.feat[self.roots], self.thresh[self.roots],
             self.left[self.roots], self.right[self.roots],
         )
+        self._row_off_cache: tuple[int, int, np.ndarray] | None = None
+        self._dbl: tuple[np.ndarray, ...] | None = None
+
+    def _get_row_off(self, n_rows: int, n_cols: int) -> np.ndarray:
+        cached = self._row_off_cache
+        if cached is not None and cached[0] == n_rows and cached[1] == n_cols:
+            return cached[2]
+        ro = _row_offsets(n_rows, n_cols)
+        self._row_off_cache = (n_rows, n_cols, ro)
+        return ro
+
+    def _get_dbl(self) -> tuple[np.ndarray, ...]:
+        dbl = self._dbl
+        if dbl is None:
+            dbl = _build_dbl_layout(
+                self.feat, self.thresh, self.left, self.right, self.value[:, 0], self.root_splits,
+            )
+            self._dbl = dbl
+        return dbl
 
     def predict(self, X: np.ndarray) -> np.ndarray:
+        if self.depth and self.depth <= 8 and self.mode in ("sum", "sigmoid") and self.value.shape[1] == 1:
+            lr, ft, th, vd, rf, rt, rl2, rr2 = self._get_dbl()
+            if X.ndim == 1:
+                idx = np.where(X[rf] <= rt, rl2, rr2)
+                for _ in range(1, self.depth):
+                    idx = lr[idx + (X[ft[idx]] <= th[idx])]
+                s = vd[idx].sum() + self.base[0]
+                if self.mode == "sum":
+                    return np.array([s], dtype=vd.dtype)
+                return np.array([1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, float(s)))))])
+            n_rows, n_cols = X.shape
+            x_flat = X.ravel() if X.flags.c_contiguous else np.ascontiguousarray(X).ravel()
+            row_off = self._get_row_off(n_rows, n_cols)
+            idx = np.where(x_flat[row_off + rf] <= rt, rl2, rr2)
+            for _ in range(1, self.depth):
+                idx = lr[idx + (x_flat[row_off + ft[idx]] <= th[idx])]
+            s = (vd[idx].sum(axis=1) + self.base[0])[:, None]
+            if self.mode == "sum":
+                return s
+            return 1.0 / (1.0 + np.exp(-np.clip(s, -30.0, 30.0)))
+
         left, right, feat, thresh = self.left, self.right, self.feat, self.thresh
         root_feat, root_thresh, root_left, root_right = self.root_splits
         if X.ndim == 1:
@@ -1026,11 +1110,13 @@ class _PackedForest:
                 return leaf_vals.mean(axis=0)
             if self.mode == "median":
                 return np.median(leaf_vals, axis=0)
+            if self.mode == "median_q80":
+                return np.vstack((np.median(leaf_vals, axis=0), np.quantile(leaf_vals, 0.80, axis=0)))
             raise ValueError(f"unknown forest aggregation mode: {self.mode!r}")
 
         n_rows, n_cols = X.shape
         x_flat = X.ravel() if X.flags.c_contiguous else np.ascontiguousarray(X).ravel()
-        row_off = _row_offsets(n_rows, n_cols)
+        row_off = self._get_row_off(n_rows, n_cols)
         if self.depth:
             idx = np.where(x_flat[row_off + root_feat] <= root_thresh, root_left, root_right)
         else:
@@ -1047,17 +1133,25 @@ class _PackedForest:
             return leaf_vals.mean(axis=1)
         if self.mode == "median":
             return np.median(leaf_vals, axis=1)
+        if self.mode == "median_q80":
+            return np.stack((np.median(leaf_vals, axis=1), np.quantile(leaf_vals, 0.80, axis=1)), axis=1)
         raise ValueError(f"unknown forest aggregation mode: {self.mode!r}")
 
 
 class _PackedForestGroup:
     """Merged branchless traversal across multiple _PackedForest instances on a shared input."""
 
-    __slots__ = ("left", "right", "feat", "thresh", "roots", "root_splits", "depth", "slices")
+    __slots__ = (
+        "left", "right", "feat", "thresh", "roots", "root_splits", "depth", "slices",
+        "_leaf_1d", "_slices_1d", "_row_off_cache", "_dbl",
+    )
 
     def __init__(self, forests: Sequence[_PackedForest]) -> None:
         lefts, rights, feats, threshs, roots = [], [], [], [], []
         slices: list[tuple[np.ndarray, Any, str, int, int, int]] = []
+        leaf_1d_parts: list[np.ndarray] = []
+        slices_1d: list[tuple[int, int, float, bool]] = []
+        all_scalar_2d = True
         node_off = 0
         tree_off = 0
         depth = 0
@@ -1068,16 +1162,23 @@ class _PackedForestGroup:
             threshs.append(forest.thresh)
             roots.append(forest.roots + node_off)
             n_trees = len(forest.roots)
+            t_end = tree_off + n_trees
+            base_val = forest.base[0] if forest.mode in ("sum", "sigmoid") else np.float32(0.0)
             slices.append((
                 forest.value,
-                forest.base[0] if forest.mode in ("sum", "sigmoid") else np.float32(0.0),
+                base_val,
                 forest.mode,
                 node_off,
                 tree_off,
-                tree_off + n_trees,
+                t_end,
             ))
+            if forest.mode in ("sum", "sigmoid") and forest.value.shape[1] == 1:
+                leaf_1d_parts.append(forest.value[:, 0])
+                slices_1d.append((tree_off, t_end, float(base_val), forest.mode == "sigmoid"))
+            else:
+                all_scalar_2d = False
             node_off += len(forest.feat)
-            tree_off += n_trees
+            tree_off = t_end
             if forest.depth > depth:
                 depth = forest.depth
         self.left = np.concatenate(lefts)
@@ -1093,8 +1194,30 @@ class _PackedForestGroup:
         )
         self.depth = depth
         self.slices = tuple(slices)
+        self._leaf_1d = np.concatenate(leaf_1d_parts) if (all_scalar_2d and leaf_1d_parts) else None
+        self._slices_1d = tuple(slices_1d) if self._leaf_1d is not None else ()
+        self._row_off_cache: tuple[int, int, np.ndarray] | None = None
+        self._dbl: tuple[np.ndarray, ...] | None = None
+
+    def _get_dbl(self) -> tuple[np.ndarray, ...]:
+        dbl = self._dbl
+        if dbl is None:
+            assert self._leaf_1d is not None
+            dbl = _build_dbl_layout(
+                self.feat, self.thresh, self.left, self.right, self._leaf_1d, self.root_splits,
+            )
+            self._dbl = dbl
+        return dbl
 
     def predict_1d(self, x: np.ndarray) -> list[np.ndarray | float]:
+        if self.depth and self.depth <= 8 and self._leaf_1d is not None:
+            lr, ft, th, vd, rf, rt, rl2, rr2 = self._get_dbl()
+            idx = np.where(x[rf] <= rt, rl2, rr2)
+            for _ in range(1, self.depth):
+                idx = lr[idx + (x[ft[idx]] <= th[idx])]
+            vals = vd[idx]
+            return [float(vals[ts:te].sum() + b) for ts, te, b, _ in self._slices_1d]
+
         left, right, feat, thresh = self.left, self.right, self.feat, self.thresh
         if self.depth:
             rf, rt, rl, rr = self.root_splits
@@ -1113,6 +1236,9 @@ class _PackedForestGroup:
                 out.append(float(vals[:, 0].mean()) if vals.shape[1] == 1 else vals.mean(axis=0))
             elif mode == "median":
                 out.append(np.median(value[nodes], axis=0))
+            elif mode == "median_q80":
+                vals = value[nodes]
+                out.append(np.vstack((np.median(vals, axis=0), np.quantile(vals, 0.80, axis=0))))
             else:
                 raise ValueError(f"unknown forest aggregation mode: {mode!r}")
         return out
@@ -1120,7 +1246,26 @@ class _PackedForestGroup:
     def predict_2d(self, X: np.ndarray) -> list[np.ndarray]:
         n_rows, n_cols = X.shape
         x_flat = X.ravel() if X.flags.c_contiguous else np.ascontiguousarray(X).ravel()
-        row_off = _row_offsets(n_rows, n_cols)
+        cached = self._row_off_cache
+        if cached is not None and cached[0] == n_rows and cached[1] == n_cols:
+            row_off = cached[2]
+        else:
+            row_off = _row_offsets(n_rows, n_cols)
+            self._row_off_cache = (n_rows, n_cols, row_off)
+        if self.depth and self.depth <= 8 and self._leaf_1d is not None:
+            lr, ft, th, vd, rf, rt, rl2, rr2 = self._get_dbl()
+            idx = np.where(x_flat[row_off + rf] <= rt, rl2, rr2)
+            for _ in range(1, self.depth):
+                idx = lr[idx + (x_flat[row_off + ft[idx]] <= th[idx])]
+            vals = vd[idx]
+            out: list[np.ndarray] = []
+            for t_start, t_end, base, is_sig in self._slices_1d:
+                agg = vals[:, t_start:t_end].sum(axis=1) + base
+                if is_sig:
+                    agg = 1.0 / (1.0 + np.exp(-np.clip(agg, -30.0, 30.0)))
+                out.append(agg)
+            return out
+
         left, right, feat, thresh = self.left, self.right, self.feat, self.thresh
         if self.depth:
             rf, rt, rl, rr = self.root_splits
@@ -1129,7 +1274,17 @@ class _PackedForestGroup:
                 idx = np.where(x_flat[row_off + feat[idx]] <= thresh[idx], left[idx], right[idx])
         else:
             idx = np.broadcast_to(self.roots, (n_rows, len(self.roots)))
-        out: list[np.ndarray] = []
+        leaf_1d = self._leaf_1d
+        if leaf_1d is not None:
+            vals = leaf_1d[idx]
+            out = []
+            for t_start, t_end, base, is_sig in self._slices_1d:
+                agg = vals[:, t_start:t_end].sum(axis=1) + base
+                if is_sig:
+                    agg = 1.0 / (1.0 + np.exp(-np.clip(agg, -30.0, 30.0)))
+                out.append(agg)
+            return out
+        out = []
         for value, base, mode, n_off, t_start, t_end in self.slices:
             nodes = idx[:, t_start:t_end] - n_off
             if mode == "sum":
@@ -1201,6 +1356,55 @@ def _pack_et(model: Any, *, mode: str) -> dict[str, np.ndarray]:
     )
 
 
+def _pack_rf_clf(model: Any) -> dict[str, np.ndarray]:
+    """Pack a multi-output binary RandomForestClassifier into positive-class leaf probabilities."""
+    n_out = len(model.classes_)
+    cls1_idx = [int(np.where(cls_arr == 1)[0][0]) if 1 in cls_arr else -1 for cls_arr in model.classes_]
+    lefts, rights, feats, threshs, values, roots = [], [], [], [], [], []
+    offset = 0
+    for est in model.estimators_:
+        t = est.tree_
+        cl = t.children_left
+        cr = t.children_right
+        is_leaf = cl < 0
+        lefts.append(np.where(is_leaf, -1, cl + offset).astype(np.int32))
+        rights.append(np.where(is_leaf, -1, cr + offset).astype(np.int32))
+        feats.append(np.where(is_leaf, -1, t.feature).astype(np.int16))
+        threshs.append(t.threshold.astype(np.float64))
+        raw_vals = t.value
+        probs = np.zeros((t.node_count, n_out), dtype=np.float32)
+        for k, ci in enumerate(cls1_idx):
+            if ci >= 0:
+                totals = raw_vals[:, k, :].sum(axis=1)
+                probs[:, k] = raw_vals[:, k, ci] / np.where(totals > 0.0, totals, 1.0)
+        values.append(probs)
+        roots.append(offset)
+        offset += t.node_count
+    roots_arr = np.asarray(roots, dtype=np.int32)
+    left, right, feat, depth = _finalize_branchless(
+        np.concatenate(lefts), np.concatenate(rights), np.concatenate(feats), roots_arr,
+    )
+    return dict(
+        left=left, right=right, feat=feat,
+        thresh=np.concatenate(threshs),
+        value=np.vstack(values),
+        roots=roots_arr,
+        base=np.zeros((n_out,), dtype=np.float32),
+        mode=np.array("mean"),
+        depth=np.array(depth, dtype=np.int32),
+    )
+
+
+def _fit_estimator_single_thread(
+    cls: type[Any], kwargs: dict[str, Any], X: np.ndarray, y: np.ndarray, sw: np.ndarray | None,
+) -> Any:
+    """Fit an HGB estimator under a single-thread native pool so outer workers do not oversubscribe."""
+    from threadpoolctl import threadpool_limits
+
+    with threadpool_limits(limits=1):
+        return cls(**kwargs).fit(X, y, sample_weight=sw)
+
+
 class CostAwareForiPredictor:
     """Compact pure-NumPy predictor for end-to-end unroll selection on CPU."""
 
@@ -1220,7 +1424,11 @@ class CostAwareForiPredictor:
         jax_versions: tuple[str, str],
         forests: dict[str, _PackedForest],
         w1_per_iter: bool = False,
+        base_width: int = _BASE_WIDTH,
         legacy_160: bool = False,
+        w1_lin_w: np.ndarray | None = None,
+        w1_lin_b: float = 0.0,
+        w1_lin_wt: float = 0.0,
     ) -> None:
         self.version = version
         self.backend = backend
@@ -1228,9 +1436,21 @@ class CostAwareForiPredictor:
         self.jax_versions = jax_versions
         self.forests = forests
         self.w1_per_iter = bool(w1_per_iter)
+        self.base_width = int(base_width)
         self.legacy_160 = bool(legacy_160)
-        self._fused_groups: tuple[_PackedForestGroup, _PackedForestGroup, _PackedForestGroup] | None = None
-        if all(name in forests for name in _FOREST_NAMES):
+        self.w1_lin_w = w1_lin_w
+        self.w1_lin_b = float(w1_lin_b)
+        self.w1_lin_wt = float(w1_lin_wt)
+        self.v2_format = all(name in forests for name in _V2_FOREST_NAMES)
+        self._fused_groups: tuple[_PackedForestGroup, ...] | None = None
+        if self.v2_format:
+            et_group = _PackedForestGroup((
+                forests["cold_et"], forests["w1_et"], forests["wr_rf"], forests["harm_rf"],
+            ))
+            hgb1_group = _PackedForestGroup((forests["w1_hgb"], forests["cold_hgb"]))
+            hgb2_group = _PackedForestGroup((forests["cold_hgb"], forests["wr_hgb"], forests["harm_hgb"]))
+            self._fused_groups = (et_group, hgb1_group, hgb2_group)
+        elif all(name in forests for name in _FOREST_NAMES):
             # Depth-grouped fused evaluators traverse same-depth ensembles in one loop.
             et_group = _PackedForestGroup((forests["cold_et"], forests["w1_et"], forests["wr_et"]))
             hgb1_group = _PackedForestGroup((forests["w1_hgb"], forests["cold_hgb"]))
@@ -1246,9 +1466,11 @@ class CostAwareForiPredictor:
         feature_version = int(arrays["feature_version"].item())
         jax_versions = (str(arrays["jax_version"].item()), str(arrays["jaxlib_version"].item()))
         w1_per_iter = bool(int(arrays["w1_per_iter"].item())) if "w1_per_iter" in arrays else False
-        legacy_160 = int(arrays["base_width"].item()) == 160 if "base_width" in arrays else True
+        base_width = int(arrays["base_width"].item()) if "base_width" in arrays else 160
+        legacy_160 = base_width == 160
+        names = _V2_FOREST_NAMES if "wr_rf_roots" in arrays else _FOREST_NAMES
         forests: dict[str, _PackedForest] = {}
-        for name in _FOREST_NAMES:
+        for name in names:
             forests[name] = _PackedForest(
                 left=arrays[f"{name}_left"],
                 right=arrays[f"{name}_right"],
@@ -1260,10 +1482,14 @@ class CostAwareForiPredictor:
                 mode=str(arrays[f"{name}_mode"].item()),
                 depth=int(arrays[f"{name}_depth"].item()),
             )
+        w1_lin_w = arrays["w1_lin_w"].astype(np.float64, copy=False) if "w1_lin_w" in arrays else None
+        w1_lin_b = float(arrays["w1_lin_b"].item()) if "w1_lin_b" in arrays else 0.0
+        w1_lin_wt = float(arrays["w1_lin_wt"].item()) if "w1_lin_wt" in arrays else 0.0
         return cls(
             version=version, backend=backend,
             feature_version=feature_version, jax_versions=jax_versions, forests=forests,
-            w1_per_iter=w1_per_iter, legacy_160=legacy_160,
+            w1_per_iter=w1_per_iter, base_width=base_width, legacy_160=legacy_160,
+            w1_lin_w=w1_lin_w, w1_lin_b=w1_lin_b, w1_lin_wt=w1_lin_wt,
         )
 
     def supports(self, row: Mapping[str, Any]) -> bool:
@@ -1300,14 +1526,53 @@ class CostAwareForiPredictor:
             candidates = np.ascontiguousarray(
                 np.concatenate((candidates[:, :160], candidates[:, _BASE_WIDTH : _BASE_WIDTH + 11]), axis=1)
             )
+        elif self.base_width < _BASE_WIDTH:
+            bw = self.base_width
+            candidates = np.ascontiguousarray(
+                np.concatenate((candidates[:, :bw], candidates[:, _BASE_WIDTH:]), axis=1)
+            )
+            x = x[:bw]
         q80 = self.forests["q80_hgb"].predict(candidates[1:])[:, 0]
         return x, candidates, q80
 
     def _predict_costs(
-        self, x: np.ndarray, x4: np.ndarray, q80: np.ndarray, *, trip_count: float | None = None,
+        self,
+        x: np.ndarray,
+        x4: np.ndarray,
+        q80: np.ndarray,
+        *,
+        trip_count: float | None = None,
     ) -> dict[int, RiskLogCosts]:
         x3 = x4[1:]  # factors (2, 4, 8)
-        if self._fused_groups is not None:
+        if self.v2_format:
+            if self._fused_groups is not None:
+                et_group, hgb1_group, hgb2_group = self._fused_groups
+                cold_et, w1_et, wr_rf, harm_rf = et_group.predict_1d(x)
+                w1_hgb, cold_hgb_0 = hgb1_group.predict_1d(x4[0])
+                cold_hgb_3, wr_hgb, harm_hgb = hgb2_group.predict_2d(x3)
+            else:
+                cold_et = self.forests["cold_et"].predict(x)
+                w1_et = self.forests["w1_et"].predict(x)[0]
+                w1_hgb = self.forests["w1_hgb"].predict(x)[0]
+                wr_rf = self.forests["wr_rf"].predict(x)
+                harm_rf = self.forests["harm_rf"].predict(x)
+                cold_hgb_all = self.forests["cold_hgb"].predict(x4)[:, 0]
+                cold_hgb_0 = float(cold_hgb_all[0])
+                cold_hgb_3 = cold_hgb_all[1:]
+                wr_hgb = self.forests["wr_hgb"].predict(x3)[:, 0]
+                harm_hgb = self.forests["harm_hgb"].predict(x3)[:, 0]
+
+            log_cold_0 = 0.55 * float(cold_hgb_0) + 0.45 * float(cold_et[0])
+            log_cold_3 = 0.55 * cold_hgb_3 + 0.45 * cold_et[1:]
+            w1_tree = 0.55 * float(w1_hgb) + 0.45 * float(w1_et)
+            if self.w1_lin_w is not None and self.w1_lin_wt > 0.0 and len(self.w1_lin_w) == len(x):
+                w1_lin = float(np.dot(x, self.w1_lin_w) + self.w1_lin_b)
+                log_w1 = (1.0 - self.w1_lin_wt) * w1_tree + self.w1_lin_wt * w1_lin
+            else:
+                log_w1 = w1_tree
+            log_wr = 0.55 * wr_hgb + 0.45 * wr_rf
+            p_harm = 0.50 * harm_hgb + 0.50 * harm_rf
+        elif self._fused_groups is not None:
             et_group, hgb1_group, hgb2_group = self._fused_groups
             cold_et, w1_et, wr_et = et_group.predict_1d(x)
             w1_hgb, cold_hgb_0 = hgb1_group.predict_1d(x4[0])
@@ -1379,11 +1644,20 @@ def export_cost_aware_model(
     version: str = COST_AWARE_MODEL_VERSION,
     backend: str = "cpu",
     compressed: bool = False,
+    n_jobs: int = -1,
 ) -> Path:
     """Fit the cost-aware ensembles on `frame`/`costs` and export compact pure-NumPy weights."""
     import jax
     import jaxlib
-    from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingClassifier, HistGradientBoostingRegressor
+    from sklearn.ensemble import (
+        ExtraTreesRegressor,
+        HistGradientBoostingClassifier,
+        HistGradientBoostingRegressor,
+        RandomForestClassifier,
+        RandomForestRegressor,
+    )
+    from sklearn.linear_model import HuberRegressor
+    from sklearn.preprocessing import StandardScaler
 
     X = frame_to_matrix(frame)
     sw1 = _balanced_sample_weights(frame)
@@ -1400,40 +1674,73 @@ def export_cost_aware_model(
     yc = np.concatenate([log_cold[:, k] for k in range(4)])
     X3 = stack_factor_rows(X, frame, FACTORS[1:])
     yw = np.concatenate([log_wr[:, k] for k in range(3)])
+    y_harm_3 = (log_wr > math.log(1.02)).astype(int)
+    yh = (yw > math.log(1.02)).astype(int)
 
-    cold_hgb = HistGradientBoostingRegressor(
-        loss="absolute_error", max_iter=180, learning_rate=0.06,
-        max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
-    ).fit(X4, yc, sample_weight=sw4)
+    # Fit linear Huber head for w1 extrapolation stability.
+    w1_lin_w = np.zeros(_BASE_WIDTH, dtype=np.float64)
+    w1_lin_b = 0.0
+    w1_lin_wt = 0.0
+    if len(frame) >= 24 and float(np.std(log_w1)) > 1e-8:
+        scaler = StandardScaler().fit(X)
+        scale = np.where(scaler.scale_ > 0.0, scaler.scale_, 1.0)
+        Xz = (X - scaler.mean_) / scale
+        hub = HuberRegressor(alpha=10.0, max_iter=500).fit(Xz, log_w1, sample_weight=sw1)
+        w1_lin_w = (hub.coef_ / scale).astype(np.float64)
+        w1_lin_b = float(hub.intercept_ - np.dot(scaler.mean_, w1_lin_w))
+        w1_lin_wt = 0.10
+
     cold_et = ExtraTreesRegressor(
-        n_estimators=45, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=-1,
+        n_estimators=45, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=n_jobs,
     ).fit(X, log_cold, sample_weight=sw1)
-
-    w1_hgb = HistGradientBoostingRegressor(
-        loss="absolute_error", max_iter=180, learning_rate=0.06,
-        max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
-    ).fit(X, log_w1, sample_weight=sw1)
     w1_et = ExtraTreesRegressor(
-        n_estimators=45, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=-1,
+        n_estimators=45, max_depth=12, min_samples_leaf=3, max_features=0.6, random_state=583, n_jobs=n_jobs,
     ).fit(X, log_w1, sample_weight=sw1)
-
-    wr_hgb = HistGradientBoostingRegressor(
-        loss="absolute_error", max_iter=200, learning_rate=0.05,
-        max_leaf_nodes=31, max_depth=7, min_samples_leaf=8, l2_regularization=0.5, max_features=0.7, random_state=583,
-    ).fit(X3, yw, sample_weight=sw3)
-    wr_et = ExtraTreesRegressor(
-        n_estimators=45, max_depth=12, min_samples_leaf=3, max_features=0.5, random_state=583, n_jobs=-1,
+    wr_rf = RandomForestRegressor(
+        n_estimators=60, max_depth=12, min_samples_leaf=3, max_features=0.5, random_state=583, n_jobs=n_jobs,
     ).fit(X, log_wr, sample_weight=sw1)
+    harm_rf = RandomForestClassifier(
+        n_estimators=60, max_depth=10, min_samples_leaf=4, max_features=0.5, random_state=583, n_jobs=n_jobs,
+    ).fit(X, y_harm_3, sample_weight=sw1)
 
-    q80_hgb = HistGradientBoostingRegressor(
-        loss="quantile", quantile=0.80, max_iter=200, learning_rate=0.05,
-        max_leaf_nodes=31, max_depth=7, min_samples_leaf=10, l2_regularization=0.5, max_features=0.7, random_state=583,
-    ).fit(X3, yw, sample_weight=sw3)
+    hgb_jobs = (
+        (HistGradientBoostingRegressor, dict(
+            loss="absolute_error", max_iter=180, learning_rate=0.06,
+            max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
+        ), X4, yc, sw4),
+        (HistGradientBoostingRegressor, dict(
+            loss="absolute_error", max_iter=180, learning_rate=0.06,
+            max_leaf_nodes=35, max_depth=7, min_samples_leaf=5, l2_regularization=0.3, random_state=583,
+        ), X, log_w1, sw1),
+        (HistGradientBoostingRegressor, dict(
+            loss="absolute_error", max_iter=200, learning_rate=0.05,
+            max_leaf_nodes=31, max_depth=7, min_samples_leaf=8, l2_regularization=0.5, max_features=0.7, random_state=583,
+        ), X3, yw, sw3),
+        (HistGradientBoostingRegressor, dict(
+            loss="quantile", quantile=0.80, max_iter=200, learning_rate=0.05,
+            max_leaf_nodes=31, max_depth=7, min_samples_leaf=10, l2_regularization=0.5, max_features=0.7, random_state=583,
+        ), X3, yw, sw3),
+        (HistGradientBoostingClassifier, dict(
+            max_iter=180, learning_rate=0.05, max_leaf_nodes=31, max_depth=7,
+            min_samples_leaf=10, l2_regularization=0.5, max_features=0.7, random_state=583,
+        ), X3, yh, sw3),
+    )
+    if n_jobs != 1 and len(frame) >= 64:
+        try:
+            from joblib import Parallel, delayed
 
-    harm_hgb = HistGradientBoostingClassifier(
-        max_iter=180, learning_rate=0.05, max_leaf_nodes=31, max_depth=7, min_samples_leaf=10,
-        l2_regularization=0.5, max_features=0.7, random_state=583,
-    ).fit(X3, (yw > math.log(1.02)).astype(int), sample_weight=sw3)
+            workers = min(len(hgb_jobs), os.cpu_count() or 2) if n_jobs < 0 else min(len(hgb_jobs), n_jobs)
+            cold_hgb, w1_hgb, wr_hgb, q80_hgb, harm_hgb = Parallel(
+                n_jobs=max(1, workers), backend="loky",
+            )(delayed(_fit_estimator_single_thread)(cls, kw, Xd, yd, swd) for cls, kw, Xd, yd, swd in hgb_jobs)
+        except Exception:
+            cold_hgb, w1_hgb, wr_hgb, q80_hgb, harm_hgb = (
+                cls(**kw).fit(Xd, yd, sample_weight=swd) for cls, kw, Xd, yd, swd in hgb_jobs
+            )
+    else:
+        cold_hgb, w1_hgb, wr_hgb, q80_hgb, harm_hgb = (
+            cls(**kw).fit(Xd, yd, sample_weight=swd) for cls, kw, Xd, yd, swd in hgb_jobs
+        )
 
     packed_forests = {
         "cold_hgb": _pack_hgb(cold_hgb, mode="sum"),
@@ -1441,9 +1748,10 @@ def export_cost_aware_model(
         "w1_hgb": _pack_hgb(w1_hgb, mode="sum"),
         "w1_et": _pack_et(w1_et, mode="mean"),
         "wr_hgb": _pack_hgb(wr_hgb, mode="sum"),
-        "wr_et": _pack_et(wr_et, mode="median"),
+        "wr_rf": _pack_et(wr_rf, mode="median"),
         "q80_hgb": _pack_hgb(q80_hgb, mode="sum"),
         "harm_hgb": _pack_hgb(harm_hgb, mode="sigmoid"),
+        "harm_rf": _pack_rf_clf(harm_rf),
     }
 
     payload: dict[str, np.ndarray] = {
@@ -1455,6 +1763,9 @@ def export_cost_aware_model(
         "w1_per_iter": np.array(1, dtype=np.int32),
         "base_width": np.array(_BASE_WIDTH, dtype=np.int32),
         "factor_width": np.array(_BASE_WIDTH + _N_FACTOR_COLS, dtype=np.int32),
+        "w1_lin_w": w1_lin_w,
+        "w1_lin_b": np.array(w1_lin_b, dtype=np.float64),
+        "w1_lin_wt": np.array(w1_lin_wt, dtype=np.float64),
     }
     for name, arrays in packed_forests.items():
         for suffix, arr in arrays.items():

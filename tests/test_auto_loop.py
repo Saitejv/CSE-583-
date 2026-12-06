@@ -229,3 +229,50 @@ def test_direct_scan_bind_handles_duplicate_leaf_and_empty_carry():
     np.testing.assert_allclose(actual["a"], expected["a"], rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(actual["b"], expected["b"], rtol=1e-5, atol=1e-5)
     assert jax.jit(lambda u: auto_fori_loop(0, 16, lambda i, _: (), u, engine=engine, R=5_000))(()) == ()
+
+
+def test_dynamic_trace_supports_grad_vmap_and_nested_fori():
+    from jax_unroll import cost_aware_engine
+
+    engine = cost_aware_engine()
+
+    @jax.jit
+    @jax.grad
+    def grad_fn(vals):
+        return auto_fori_loop(0, 32, lambda i, c: c * 0.9 + vals[i % 8], 0.0, engine=engine, R=5_000)
+
+    @jax.jit
+    @jax.grad
+    def grad_ref(vals):
+        return jax.lax.fori_loop(0, 32, lambda i, c: c * 0.9 + vals[i % 8], 0.0)
+
+    vals = jnp.arange(8, dtype=jnp.float32)
+    np.testing.assert_allclose(grad_fn(vals), grad_ref(vals), rtol=1e-5, atol=1e-5)
+
+    @jax.jit
+    @jax.vmap
+    def vmap_fn(row):
+        return auto_fori_loop(0, 16, lambda i, c: c + row[i % 4], jnp.float32(0.0), engine=engine, R=5_000)
+
+    @jax.jit
+    @jax.vmap
+    def vmap_ref(row):
+        return jax.lax.fori_loop(0, 16, lambda i, c: c + row[i % 4], jnp.float32(0.0))
+
+    mat = jnp.arange(12, dtype=jnp.float32).reshape(3, 4)
+    np.testing.assert_allclose(vmap_fn(mat), vmap_ref(mat), rtol=1e-5, atol=1e-5)
+
+    @jax.jit
+    def nested_fn(grid):
+        def outer(i, acc):
+            return auto_fori_loop(0, 8, lambda j, s: s + grid[i % 4, j % 4], acc, engine=engine, R=5_000)
+        return auto_fori_loop(0, 4, outer, jnp.float32(0.0), engine=engine, R=5_000)
+
+    @jax.jit
+    def nested_ref(grid):
+        def outer(i, acc):
+            return jax.lax.fori_loop(0, 8, lambda j, s: s + grid[i % 4, j % 4], acc)
+        return jax.lax.fori_loop(0, 4, outer, jnp.float32(0.0))
+
+    grid = jnp.arange(16, dtype=jnp.float32).reshape(4, 4)
+    np.testing.assert_allclose(nested_fn(grid), nested_ref(grid), rtol=1e-5, atol=1e-5)

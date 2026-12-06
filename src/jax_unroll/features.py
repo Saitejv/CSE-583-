@@ -157,10 +157,12 @@ class LoopBody:
 _FeatureAnalysis = Callable[[LoopBody], dict[str, Any]]
 _FeatureLayout = tuple[_FeatureAnalysis, str, str, str, int, int, int, bool | None]
 _loop_features_cache: WeakKeyDictionary[core.Jaxpr, dict[_FeatureLayout, dict[str, Any]]] = WeakKeyDictionary()
+_jaxpr_fingerprint_cache: WeakKeyDictionary[core.Jaxpr, tuple[Any, ...] | None] = WeakKeyDictionary()
 _BODY_HASH_CACHE_MAX = 512
 _body_hash_cache: dict[tuple[Any, bool], str] = {}
 _loop_features_lock = RLock()
 _UNHASHABLE = object()
+_FP_MISS = object()
 
 
 def _cached_loop_features(
@@ -311,6 +313,23 @@ def _param_fingerprint(value: Any) -> Any:
 
 def _jaxpr_fingerprint(jaxpr: core.Jaxpr) -> tuple[Any, ...] | None:
     """Return a lossless canonical structural key for ``jaxpr``, or None if unhashable."""
+    with _loop_features_lock:
+        try:
+            cached = _jaxpr_fingerprint_cache.get(jaxpr, _FP_MISS)
+        except TypeError:
+            cached = _FP_MISS
+        if cached is not _FP_MISS:
+            return cached
+    fp = _compute_jaxpr_fingerprint(jaxpr)
+    with _loop_features_lock:
+        try:
+            _jaxpr_fingerprint_cache[jaxpr] = fp
+        except TypeError:
+            pass
+    return fp
+
+
+def _compute_jaxpr_fingerprint(jaxpr: core.Jaxpr) -> tuple[Any, ...] | None:
     var_ids: dict[Any, int] = {}
     nxt = 0
     constvars = []
