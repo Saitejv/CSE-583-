@@ -7,93 +7,28 @@ from itertools import product
 import json
 import os
 from pathlib import Path
-import platform
-import random
-from statistics import median
 import subprocess
 import sys
 
-import jax
-import jaxlib
 import numpy as np
 
 from benchmarks.corpus.fori_regret.workloads import cases
-from benchmarks.corpus.fori_targeted.auto_fori import compile_and_run
-from benchmarks.corpus.fori_targeted.specialization import check_output
-from benchmarks.sweep import _warm_backend
-from jax_unroll.autotune import _times
-from jax_unroll.features import extract_features
+from benchmarks.cpu_measurement import (
+    REPEATS,
+    assert_same_graph,
+    host,
+    measure,
+    measured_costs,
+)
 from jax_unroll.schema import FACTORS
 
 OUT = Path("results/fori_regret")
 SIZES = ("small", "large")
 TRIPS = (255, 256, 1023, 1024)
-REPEATS = 3
-
-
-def assert_same_graph(fn, args, native_graph, factor):
-    graph = str(jax.make_jaxpr(fn)(*args))
-    if native_graph.count("unroll=1\n") != 1 or graph != native_graph.replace(
-        "unroll=1\n", f"unroll={factor}\n"
-    ):
-        raise ValueError("expected exactly one fori_loop with only the unroll parameter changed")
 
 
 def worker(split, repeat):
     return measure(list(product(cases(split).values(), SIZES, TRIPS)), repeat)
-
-
-def measure(settings, repeat, *, feature_block=None):
-    """Measure a fixed list of (spec, variant, trip) settings with paired factors."""
-    jax.config.update("jax_enable_compilation_cache", False)
-    _warm_backend()
-    rng = random.Random(583_404 + repeat)
-    settings = list(settings)
-    rng.shuffle(settings)
-    rows = []
-    for spec, size, trip in settings:
-        builds = {factor: spec.build(trip, factor, size) for factor in FACTORS}
-        native = builds[1]
-        args = jax.block_until_ready(jax.device_put(native.args))
-        graph = str(jax.make_jaxpr(native.fn)(*args))
-        for factor, build in builds.items():
-            jax.tree.map(np.testing.assert_array_equal, build.args, native.args)
-            assert_same_graph(build.fn, args, graph, factor)
-        features = extract_features(
-            native.fn, args, trip_count=trip, factor=1, loop_kind="fori_loop",
-            feature_block=feature_block,
-        )
-
-        order = list(FACTORS)
-        rng.shuffle(order)
-        compiled, cold, outputs = {}, {}, {}
-        for factor in order:
-            jax.clear_caches()
-            compiled[factor], outputs[factor], cold[factor] = compile_and_run(builds[factor].fn, args)
-        for output in outputs.values():
-            check_output(output, outputs[1], spec)
-        calls = min(160, max(6, int(1_500 / _times(compiled[1], args, 5))))
-        warm = {factor: [] for factor in FACTORS}
-        for _ in range(9):
-            rng.shuffle(order)
-            for factor in order:
-                warm[factor].append(_times(compiled[factor], args, calls))
-        rows.append({
-            "workload": spec.name, "family": spec.family, "variant": size, "trip_count": trip,
-            "repeat": repeat, "features": features, "calls_per_sample": calls,
-            "cold_ms": [cold[f] for f in FACTORS],
-            "warm_samples_us": [warm[f] for f in FACTORS],
-        })
-    return rows
-
-
-def host():
-    return {
-        "machine": platform.machine(), "platform": platform.platform(),
-        "processor": subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
-        if sys.platform == "darwin" else platform.processor(),
-        "jax": jax.__version__, "jaxlib": jaxlib.__version__, "backend": "cpu",
-    }
 
 
 def run_workers(module, arguments, repeats, path):
@@ -107,14 +42,6 @@ def run_workers(module, arguments, repeats, path):
         )))
         path.write_text(json.dumps({"host": host(), "runs": runs}, separators=(",", ":")) + "\n")
     return runs
-
-
-def measured_costs(group):
-    """Aggregate process repeats into [factor, (first-call ms, warm µs)]."""
-    return np.median([
-        np.column_stack((r["cold_ms"], list(map(median, r["warm_samples_us"]))))
-        for r in group
-    ], axis=0)
 
 
 def read(split):

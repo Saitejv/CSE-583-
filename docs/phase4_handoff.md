@@ -8,7 +8,7 @@ the compile-once demo, full-caller first-call and break-even measurements,
 and an experimental engine path for project-owned loops. Native JAX is the
 general default. [Phase 4 deployment report](phase4_report.md)
 
-[Current plan](../TASKS.md#phase-4---jax-integration-and-held-out-evaluation-week-4) ·
+[Current plan](course/project-log.md) ·
 [Compile-once results](compile_once_reductions.md) ·
 [Library evaluation](library_deployment.md)
 

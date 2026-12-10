@@ -31,10 +31,10 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 import jax
-import jax.numpy as jnp
 import jaxlib
 import numpy as np
 
+from benchmarks.cpu_measurement import warm_backend as _warm_backend
 from benchmarks.workloads import (
     FAMILIES,
     WORKLOADS,
@@ -89,13 +89,6 @@ def _all_finite(tree: Any) -> bool:
     """
 
     return all(bool(np.isfinite(leaf).all()) for leaf in _leaves(tree))
-
-
-def _warm_backend() -> None:
-    trivial = jax.jit(lambda x: x + jnp.float32(1.0))
-    lowered = trivial.lower(jnp.float32(0.0))
-    lowered.compile()(jnp.float32(0.0)).block_until_ready()
-    jax.clear_caches()
 
 
 def _run_once(compiled: Any, args: Sequence[Any]) -> Any:

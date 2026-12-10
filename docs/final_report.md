@@ -86,4 +86,4 @@ The project collected CPU measurements only. GPU compile costs, factor rankings,
 - **Timing and invocation count.** Warm measurements use device-resident inputs and synchronized calls. Fresh first-use timings exclude interpreter startup, backend initialization, and input transfer. Break-even extrapolates from warm medians and depends on stable shapes, repeated calls, and machine load.
 - **Prediction and budgets.** Static Jaxpr proxies omit backend optimizations. Cold estimates can understate actual first-use cost, and a tight budget can be infeasible for every factor.
 
-The [correctness suite](../tests/) covers reference parity, pytrees, differentiation, overrides, fallback behavior, and JIT reuse. [Final presentation](phase5_slides.pptx)
+The [correctness suite](../tests/) covers reference parity, pytrees, differentiation, overrides, fallback behavior, and JIT reuse. [Final presentation](course/final-slides.pptx)

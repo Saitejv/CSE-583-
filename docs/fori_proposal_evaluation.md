@@ -4,7 +4,7 @@ Half of the 32 fresh configurations had a repeatable warm gain from factors 2, 4
 
 ## Evaluation design
 
-The original proposal's Apple M2 example showed a 2.05× scalar recurrence speedup at factor 8, a large slowdown for sine, and near-ties for reduction and dense matrix work. The first regret holdout had three bodies where factor 1 took every warm win. The follow-up adds the missing inexpensive loop bodies where large factors can help, alongside cases where arithmetic, memory, or setup can dominate. [Proposal slides, pages 4–5](../group10_slides.pdf) · [Original regression holdout](fori_regret.md)
+The original proposal's Apple M2 example showed a 2.05× scalar recurrence speedup at factor 8, a large slowdown for sine, and near-ties for reduction and dense matrix work. The first regret holdout had three bodies where factor 1 took every warm win. The follow-up adds the missing inexpensive loop bodies where large factors can help, alongside cases where arithmetic, memory, or setup can dominate. [Proposal slides, pages 4–5](course/proposal-slides.pdf) · [Original regression holdout](fori_regret.md)
 
 The matrix was frozen before measuring. It contains 32 fresh configurations from eight new bodies, with two sizes and 255 or 1,024 loop iterations. Each configuration runs the same body and inputs with factors 1, 2, 4 and 8. The fresh families cover scalar control, compensated integration, lane-wise arithmetic, integer word mixing, dense matrix-vector updates, indexed deposition, streamed cross-products, and a one-dimensional acoustic simulation. These are purposefully chosen mechanisms on one CPU. The count of warm opportunities measures coverage within this matrix.
 

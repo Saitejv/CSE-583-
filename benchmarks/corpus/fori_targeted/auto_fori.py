@@ -17,9 +17,9 @@ from unittest.mock import patch
 import jax
 
 from benchmarks.corpus.fori_targeted.registry import EVAL_SPECS
-from benchmarks.corpus.fori_targeted.specialization import SIZES, TRIPS, check_output
+from benchmarks.corpus.fori_targeted.specialization import SIZES, TRIPS
+from benchmarks.cpu_measurement import check_output, compile_and_run, warm_backend
 from benchmarks.phase4 import TimedEngine
-from benchmarks.sweep import _warm_backend
 from jax_unroll.auto_loop import auto_fori_loop
 from jax_unroll.autotune import _times
 
@@ -45,16 +45,9 @@ def through_auto_fori(fn, engine, *, throughput_only=True, R=1, B=None, wrapper=
     return run
 
 
-def compile_and_run(fn, args):
-    start = perf_counter_ns()
-    kernel = jax.jit(fn).lower(*args).compile()
-    output = jax.block_until_ready(kernel(*args))
-    return kernel, output, (perf_counter_ns() - start) / 1e6
-
-
 def worker(repeat):
     jax.config.update("jax_enable_compilation_cache", False)
-    _warm_backend()
+    warm_backend()
     start = perf_counter_ns()
     from jax_unroll.fori_model import ForiCostPredictor
 

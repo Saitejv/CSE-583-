@@ -12,7 +12,6 @@ import subprocess
 import sys
 from itertools import product
 from pathlib import Path
-from time import perf_counter_ns
 
 import jax
 import jaxlib
@@ -23,7 +22,7 @@ from benchmarks.corpus.fori_targeted.registry import (
     build_specialized_workload,
     get_spec,
 )
-from benchmarks.sweep import _warm_backend
+from benchmarks.cpu_measurement import check_output, compile_and_run, warm_backend
 from jax_unroll.autotune import _times
 from jax_unroll.schema import FACTORS
 
@@ -58,21 +57,9 @@ def alternate_inputs(name, args, repeat):
     return tuple(varied(arg) for arg in args)
 
 
-def check_output(actual, expected, spec):
-    if jax.tree.structure(actual) != jax.tree.structure(expected):
-        raise ValueError(f"{spec.name}: mismatched output structure")
-    for got, want in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
-        if np.issubdtype(want.dtype, np.inexact):
-            np.testing.assert_allclose(got, want, rtol=spec.rtol, atol=spec.atol, equal_nan=False)
-            if not np.isfinite(got).all():
-                raise ValueError(f"{spec.name}: nonfinite output")
-        else:
-            np.testing.assert_array_equal(got, want)
-
-
 def measure(name, repeat):
     jax.config.update("jax_enable_compilation_cache", False)
-    _warm_backend()
+    warm_backend()
     spec = get_spec(name)
     rng = random.Random(583 + repeat)
     configs = list(product(SIZES, TRIPS))
@@ -92,11 +79,7 @@ def measure(name, repeat):
         compiled = {}
         first_ms = {}
         for label in labels:
-            start = perf_counter_ns()
-            kernel = jax.jit(workloads[label].fn).lower(*original).compile()
-            jax.block_until_ready(kernel(*original))
-            first_ms[label] = (perf_counter_ns() - start) / 1e6
-            compiled[label] = kernel
+            compiled[label], _, first_ms[label] = compile_and_run(workloads[label].fn, original)
 
         for args in (original, alternate):
             expected = jax.block_until_ready(compiled[NATIVE[0]](*args))

@@ -1,6 +1,6 @@
 # Week 1 results: factor sweeps and risk gate
 
-Date: 2026-11-17. Scope: `TASKS.md` Phase 0 and Phase 1 (T1.1-T1.6).
+Date: 2026-11-17. Scope: [the project log](course/project-log.md) Phase 0 and Phase 1 (T1.1-T1.6).
 
 Status: **Phase 0 and Phase 1 complete. The Week 1 risk gate passes on the CPU
 backend.**

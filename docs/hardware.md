@@ -67,14 +67,11 @@ uv pip install -r requirements.txt
 python -m jax_unroll
 ```
 
-`requirements.txt` pins `jax==0.12.0.1` and `jaxlib==0.12.0.1` (the CPU
-distribution used here), plus NumPy, pandas, scikit-learn, matplotlib, and
-pytest. There is no CUDA pin because no GPU target has been approved.
-
-`requirements.txt` ends with `-e .`, so the project is installed in editable
-mode by `uv pip install -r requirements.txt`; `python -m jax_unroll` works from a
-fresh checkout. The Makefile and `conftest.py` also add `src/` and the repo root
-to the path automatically.
+The package pins `jax==0.12.0.1` and `jaxlib==0.12.0.1` for the CPU
+environment used here. `requirements.txt` installs the package in editable mode
+with the training dependencies and pins NumPy, matplotlib, and pytest for research.
+The Makefile and the pytest configuration in `pyproject.toml` also put `src/`
+and the repository root on the import path.
 
 ## Implications for results
 

@@ -1,9 +1,13 @@
+import json
+
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from benchmarks.train_cost_aware import main
 from jax_unroll import auto_fori_loop, cost_aware_engine
+from jax_unroll.schema import FACTORS
 
 
 def test_machine_training_exports_a_model_the_wrapper_can_use(tmp_path, capsys):
@@ -38,6 +42,18 @@ def test_training_measurement_cache_and_skip_validation(tmp_path, capsys):
     ]) == 0
     out1 = capsys.readouterr().out
     assert "Held-out replay" not in out1
-    assert cache_path.exists()
+    cache = json.loads(cache_path.read_text())
+    assert cache["metadata"]["host"]["jax"] == jax.__version__
+    assert cache["metadata"]["factors"] == list(FACTORS)
+    assert set(cache["configurations"]) == {"train"}
+    assert len(cache["configurations"]["train"]) == len(cache["train_costs"])
     assert main(["--from-measurements", str(cache_path), "--jobs", "1", "--output", str(model2)]) == 0
     assert model2.exists()
+
+    cache["metadata"]["host"]["jax"] = "different-version"
+    cache_path.write_text(json.dumps(cache))
+    original_model = model2.read_bytes()
+    with pytest.raises(SystemExit, match="2"):
+        main(["--from-measurements", str(cache_path), "--output", str(model2)])
+    assert "cached jax differs" in capsys.readouterr().err
+    assert model2.read_bytes() == original_model

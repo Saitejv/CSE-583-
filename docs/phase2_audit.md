@@ -13,7 +13,7 @@ Phase 2 of the project was tasked with implementing static Jaxpr feature extract
 
 ### Audit Verdict: **GOOD AND READY FOR PHASE 3**
 
-All core acceptance criteria for Phase 2 defined in `TASKS.md`, `CSE583_Cost_Aware_JAX_Loop_Unrolling_Proposal.docx`, and `group10_slides.pdf` have been achieved:
+All core acceptance criteria for Phase 2 defined in [the project log](course/project-log.md), [the proposal](course/proposal.docx), and [the proposal slides](course/proposal-slides.pdf) have been achieved:
 1. **Feature Extractor (`src/jax_unroll/features.py`)**: Traces loop bodies using `jax.make_jaxpr`, extracting 55 static structural, operational, footprint, dependence, and context features without compiling or timing candidates. Median extraction overhead is **0.56 ms** (p95 1.13 ms).
 2. **Baselines (`src/jax_unroll/baselines.py`)**: Implements `factor_1` (JAX default), fixed factors `2`, `4`, `8`, and the LLVM-style `UnrollThreshold` static size heuristic (`llvm_size`).
 3. **Dataset (`benchmarks/dataset.py`, `data/features_cpu_2026-11-17.csv`)**: 220 aggregated configuration rows across 55 valid configurations (6 loop families, 12 shape variants, trip counts 16–1024, factors 1–8), joined with medians over 672 raw executions (3 process repeats; 660 correct, 12 excluded, 0 errors).
