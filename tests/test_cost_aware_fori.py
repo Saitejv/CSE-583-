@@ -30,7 +30,9 @@ def test_cost_aware_engine_deferred_load_and_bypass(monkeypatch):
         pytest.fail("bypass must not trace features or load the model")
 
     monkeypatch.setattr("jax_unroll.selector._extract_loop_features", forbidden)
-    engine = DecisionEngine(model_loader=forbidden, payoff=RiskAwarePolicy(decision_ms=2.0, min_calls=2))
+    engine = DecisionEngine(
+        model_loader=forbidden, payoff=RiskAwarePolicy(decision_ms=2.0, model_load_ms=3.0),
+    )
 
     def loop_fn(x):
         return auto_fori_loop(0, 64, lambda i, c: c * 0.9 + x[i], jnp.float32(0), engine=engine, R=1, B=100)
@@ -38,11 +40,12 @@ def test_cost_aware_engine_deferred_load_and_bypass(monkeypatch):
     x = jnp.ones((64,), dtype=jnp.float32)
     assert "unroll=1\n" in str(jax.make_jaxpr(loop_fn)(x))
 
-    # Budget smaller than decision_ms also bypasses without tracing or loading
+    # Neither tracing nor loading is needed if the policy overhead consumes the budget.
     def tight_budget(x):
-        return auto_fori_loop(0, 64, lambda i, c: c * 0.9 + x[i], jnp.float32(0), engine=engine, R=5000, B=1.5)
+        return auto_fori_loop(0, 64, lambda i, c: c * 0.9 + x[i], jnp.float32(0), engine=engine, R=5000, B=4)
 
     assert "unroll=1\n" in str(jax.make_jaxpr(tight_budget)(x))
+    assert engine.decide(trip_count=64, R=5000, B=4).fallback_reason == "insufficient_budget"
 
 
 def test_single_trace_exact_graph_and_grad_with_cost_aware_engine():
@@ -98,6 +101,10 @@ def test_risk_aware_policy_validation_and_safety_gates():
     }
     policy = RiskAwarePolicy(decision_ms=1.0, cold_margin=1.05, q80_gate=0.02, harm_gate=0.35)
     assert policy.choose(base, R=1000, B=100) == 2
+    with_load = replace(policy, model_load_ms=3.0)
+    assert policy.choose(base, R=1000, B=26) == 2
+    assert with_load.choose(base, R=1000, B=26) == 1
+    assert with_load.choose(base, R=1000, B=28) == 2
     assert policy.choose(base, R=1000, B=24.0) == 1  # 22 * 1.05 = 23.1 > 23.0 (= B - decision_ms)
     assert policy.choose(base, R=2, B=100) == 1  # 2.0ms compile increase + 1ms overhead > 0.05ms savings
 

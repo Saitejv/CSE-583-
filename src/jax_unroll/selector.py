@@ -271,6 +271,11 @@ class RiskAwarePolicy:
     while rejecting candidates whose upper-quantile warm ratio or predicted regression
     probability exceeds calibrated thresholds, and bypassing small-carry loops
     below `small_min_calls` before tracing or loading.
+
+    Set `model_load_ms` to the loading cost attributable to this decision.
+    The budget reserves it together with decision overhead before checking the
+    candidate's margin-adjusted cold cost. Factor 1 is the fallback even if it
+    cannot meet the budget.
     """
 
     decision_ms: float = 1.2
@@ -330,7 +335,7 @@ class RiskAwarePolicy:
 
     @cached_property
     def _cache_suffix(self) -> str:
-        return f"|payoff-v1|{self!r}"
+        return f"|payoff-v2|{self!r}"
 
     def choose(self, predictions: Mapping[int, LogCosts] | None, *,
                B: float | None = None, R: int = 1) -> int:
@@ -338,12 +343,12 @@ class RiskAwarePolicy:
         costs = _usable_costs(predictions) if self.needs_forecast(R, None) else None
         if costs is None:
             return 1
-        available_cold = math.inf if B is None else B - self.decision_ms
+        setup_overhead = self.decision_ms + self.model_load_ms
+        available_cold = math.inf if B is None else B - setup_overhead
         if available_cold <= 0:
             return 1
         pred1 = predictions[1]
         base_cold, base_warm_us = costs[1]
-        setup_overhead = self.decision_ms + self.model_load_ms
         best_factor = 1
         best_score = base_cold + (R - 1) * base_warm_us / 1_000
         for factor in FACTORS[1:]:
@@ -548,7 +553,13 @@ class DecisionEngine:
             return True
         if isinstance(payoff, (HorizonPolicy, RiskAwarePolicy)) and not payoff.needs_forecast(R, fori_carry):
             return True
-        return B is not None and B <= payoff.decision_ms
+        return B is not None and B <= self._decision_budget_overhead(payoff)
+
+    @staticmethod
+    def _decision_budget_overhead(payoff: PayoffPolicy | SavingsPolicy | HorizonPolicy | RiskAwarePolicy) -> float:
+        if isinstance(payoff, RiskAwarePolicy):
+            return payoff.decision_ms + payoff.model_load_ms
+        return payoff.decision_ms
 
     def decide(
         self, fn: Callable[..., Any] | None = None, args: Sequence[Any] = (), *,
@@ -572,7 +583,7 @@ class DecisionEngine:
             or (isinstance(payoff, (HorizonPolicy, RiskAwarePolicy)) and not payoff.needs_forecast(R, fori_carry))
         ):
             return Decision(1, fallback_reason="insufficient_calls")
-        if payoff is not None and B is not None and B <= payoff.decision_ms:
+        if payoff is not None and B is not None and B <= self._decision_budget_overhead(payoff):
             return Decision(1, fallback_reason="insufficient_budget")
         model = self._require_model()
         backend = backend if backend is not None else jax.default_backend()
