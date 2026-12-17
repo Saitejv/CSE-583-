@@ -1,0 +1,1280 @@
+{
+  "chip": "Apple M4 Pro",
+  "summaries": [
+    {
+      "cohort": "applications",
+      "calls": 300,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 0.19124166766666664,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.19701717966666665,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.19332065233333334,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -3.0200071304893106,
+      "v2_vs_native_pct_saved": -1.087098168527989,
+      "v2_vs_v1_pct_saved": 1.876246193142883,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "transfer",
+      "calls": 300,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 0.53927518,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 3,
+      "v1_seconds": 0.5530002496666667,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 3,
+      "v2_seconds": 0.5464490970000001,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 4
+      },
+      "v2_budget_misses": 3,
+      "v1_vs_native_pct_saved": -2.54509574623234,
+      "v2_vs_native_pct_saved": -1.3302887405276298,
+      "v2_vs_v1_pct_saved": 1.1846563669031696,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "applications",
+      "calls": 5000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 1.3098080836666666,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 1.299637417,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 1.2229589026666665,
+      "v2_factor_counts": {
+        "2": 4
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.7765005265653047,
+      "v2_vs_native_pct_saved": 6.630679874632861,
+      "v2_vs_v1_pct_saved": 5.899992823408651,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "transfer",
+      "calls": 5000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 4.003543805666666,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 3,
+      "v1_seconds": 4.022486167,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 3,
+      "v2_seconds": 2.320063374666667,
+      "v2_factor_counts": {
+        "2": 3,
+        "1": 1
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.4731398544090437,
+      "v2_vs_native_pct_saved": 42.0497567334515,
+      "v2_vs_v1_pct_saved": 42.32265125731962,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "new_loops",
+      "calls": 100000,
+      "budget_ms": 25,
+      "method": "projected",
+      "cases": 3,
+      "repeats": 3,
+      "native_seconds": 2.0285950429075523,
+      "native_factor_counts": {
+        "1": 3
+      },
+      "native_fallback_counts": {
+        "None": 3
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 2.0409394384244792,
+      "v1_factor_counts": {
+        "1": 2,
+        "2": 1
+      },
+      "v1_fallback_counts": {
+        "None": 3
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 2.067508882384115,
+      "v2_factor_counts": {
+        "1": 2,
+        "2": 1
+      },
+      "v2_fallback_counts": {
+        "None": 3
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.6085194558709928,
+      "v2_vs_native_pct_saved": -1.91826553124117,
+      "v2_vs_v1_pct_saved": -1.3018242216998877,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "new_loops",
+      "calls": 100000,
+      "budget_ms": 100,
+      "method": "projected",
+      "cases": 3,
+      "repeats": 3,
+      "native_seconds": 2.0357427852226566,
+      "native_factor_counts": {
+        "1": 3
+      },
+      "native_fallback_counts": {
+        "None": 3
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 2.0353618071783854,
+      "v1_factor_counts": {
+        "1": 2,
+        "2": 1
+      },
+      "v1_fallback_counts": {
+        "None": 3
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 2.1292788864505208,
+      "v2_factor_counts": {
+        "2": 2,
+        "8": 1
+      },
+      "v2_fallback_counts": {
+        "None": 3
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.01871444894888663,
+      "v2_vs_native_pct_saved": -4.5946915252180975,
+      "v2_vs_v1_pct_saved": -4.614269509278657,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "new_loops",
+      "calls": 100000,
+      "budget_ms": null,
+      "method": "projected",
+      "cases": 3,
+      "repeats": 3,
+      "native_seconds": 2.0094698395091144,
+      "native_factor_counts": {
+        "1": 3
+      },
+      "native_fallback_counts": {
+        "None": 3
+      },
+      "native_budget_misses": null,
+      "v1_seconds": 2.051389719480469,
+      "v1_factor_counts": {
+        "1": 2,
+        "2": 1
+      },
+      "v1_fallback_counts": {
+        "None": 3
+      },
+      "v1_budget_misses": null,
+      "v2_seconds": 2.098889680608073,
+      "v2_factor_counts": {
+        "2": 2,
+        "8": 1
+      },
+      "v2_fallback_counts": {
+        "None": 3
+      },
+      "v2_budget_misses": null,
+      "v1_vs_native_pct_saved": -2.086116404792371,
+      "v2_vs_native_pct_saved": -4.44992203121608,
+      "v2_vs_v1_pct_saved": -2.3155015683530733,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "reductions",
+      "calls": 1000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 5,
+      "repeats": 3,
+      "native_seconds": 0.17128944566666668,
+      "native_factor_counts": {
+        "1": 5
+      },
+      "native_fallback_counts": {
+        "None": 5
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.17441690233333332,
+      "v1_factor_counts": {
+        "1": 5
+      },
+      "v1_fallback_counts": {
+        "None": 5
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.18320634833333332,
+      "v2_factor_counts": {
+        "1": 5
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 5
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.8258315067191777,
+      "v2_vs_native_pct_saved": -6.9571727670000305,
+      "v2_vs_v1_pct_saved": -5.039331556985371,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "reductions",
+      "calls": 10000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 5,
+      "repeats": 3,
+      "native_seconds": 0.6220966806666667,
+      "native_factor_counts": {
+        "1": 5
+      },
+      "native_fallback_counts": {
+        "None": 5
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.6280698736666667,
+      "v1_factor_counts": {
+        "1": 5
+      },
+      "v1_fallback_counts": {
+        "None": 5
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.5989148463333334,
+      "v2_factor_counts": {
+        "1": 2,
+        "2": 3
+      },
+      "v2_fallback_counts": {
+        "None": 5
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.9601711736508367,
+      "v2_vs_native_pct_saved": 3.7264037976365016,
+      "v2_vs_v1_pct_saved": 4.64200378902534,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "holdout",
+      "calls": 300,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 24,
+      "repeats": 3,
+      "native_seconds": 7.899779514666667,
+      "native_factor_counts": {
+        "1": 24
+      },
+      "native_fallback_counts": {
+        "None": 24
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 7.904141486333333,
+      "v1_factor_counts": {
+        "1": 24
+      },
+      "v1_fallback_counts": {
+        "None": 24
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 7.907962525333334,
+      "v2_factor_counts": {
+        "1": 24
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 24
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.05521637228693699,
+      "v2_vs_native_pct_saved": -0.10358530451988202,
+      "v2_vs_v1_pct_saved": -0.048342239402066056,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "holdout",
+      "calls": 5000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 24,
+      "repeats": 3,
+      "native_seconds": 118.71147483260569,
+      "native_factor_counts": {
+        "1": 24
+      },
+      "native_fallback_counts": {
+        "None": 24
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 117.59173942735936,
+      "v1_factor_counts": {
+        "1": 24
+      },
+      "v1_fallback_counts": {
+        "None": 24
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 116.27426690846494,
+      "v2_factor_counts": {
+        "2": 15,
+        "1": 9
+      },
+      "v2_fallback_counts": {
+        "None": 24
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.9432410866980323,
+      "v2_vs_native_pct_saved": 2.053051676409079,
+      "v2_vs_v1_pct_saved": 1.120378459669158,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "scan_ports",
+      "calls": 300,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 0.7922846243333334,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.7949659450000001,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.799566681,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.3384289666005902,
+      "v2_vs_native_pct_saved": -0.9191212908863378,
+      "v2_vs_v1_pct_saved": -0.5787337217319166,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "scan_ports",
+      "calls": 5000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 11.530385133129009,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 11.678505454097818,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 11.616086219529846,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.284608616786187,
+      "v2_vs_native_pct_saved": -0.7432629995558493,
+      "v2_vs_v1_pct_saved": 0.5344796456473788,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "applications",
+      "calls": 20000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 4.8781413672172915,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 4.876354449288364,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 4.422207855877328,
+      "v2_factor_counts": {
+        "2": 4
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.03663112227407783,
+      "v2_vs_native_pct_saved": 9.34645958405359,
+      "v2_vs_v1_pct_saved": 9.313240006113832,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "transfer",
+      "calls": 20000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 15.030488705782338,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 3,
+      "v1_seconds": 15.107312258568498,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 3,
+      "v2_seconds": 8.938239010600762,
+      "v2_factor_counts": {
+        "2": 3,
+        "1": 1
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.5111181298889322,
+      "v2_vs_native_pct_saved": 40.53261217539682,
+      "v2_vs_v1_pct_saved": 40.83501513956455,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "scan_ports",
+      "calls": 20000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 46.03046433966268,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 45.95195542675761,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 46.122514868908816,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.17055859425129105,
+      "v2_vs_native_pct_saved": -0.1999774074988414,
+      "v2_vs_v1_pct_saved": -0.37116906248539916,
+      "measurement_batch": "original"
+    },
+    {
+      "cohort": "applications",
+      "calls": 1000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 0.3618003616666667,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.3654712643333334,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.3605449446666667,
+      "v2_factor_counts": {
+        "1": 1,
+        "2": 3
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 1,
+        "None": 3
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.0146210605640027,
+      "v2_vs_native_pct_saved": 0.3469916376580673,
+      "v2_vs_v1_pct_saved": 1.3479362531149786,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "applications",
+      "calls": 10000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 2.4679068596666665,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 2.4954506246666663,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 2.315529096666667,
+      "v2_factor_counts": {
+        "2": 4
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.1160779788796482,
+      "v2_vs_native_pct_saved": 6.174372521521365,
+      "v2_vs_v1_pct_saved": 7.209981484768225,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "transfer",
+      "calls": 1000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 1.0711817513333333,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 3,
+      "v1_seconds": 1.0697475416666666,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 3,
+      "v2_seconds": 0.5647701663333333,
+      "v2_factor_counts": {
+        "2": 3,
+        "1": 1
+      },
+      "v2_fallback_counts": {
+        "None": 3,
+        "insufficient_calls": 1
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.13389041261031576,
+      "v2_vs_native_pct_saved": 47.27597201592108,
+      "v2_vs_v1_pct_saved": 47.20528495410969,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "transfer",
+      "calls": 10000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 7.689737096666667,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 3,
+      "v1_seconds": 7.775954972666667,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 4
+      },
+      "v1_budget_misses": 3,
+      "v2_seconds": 4.591089431,
+      "v2_factor_counts": {
+        "2": 3,
+        "1": 1
+      },
+      "v2_fallback_counts": {
+        "None": 4
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.121207070100927,
+      "v2_vs_native_pct_saved": 40.29588562930015,
+      "v2_vs_v1_pct_saved": 40.95787016336665,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "reductions",
+      "calls": 300,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 5,
+      "repeats": 3,
+      "native_seconds": 0.14168212666666669,
+      "native_factor_counts": {
+        "1": 5
+      },
+      "native_fallback_counts": {
+        "None": 5
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.14155438766666667,
+      "v1_factor_counts": {
+        "1": 5
+      },
+      "v1_fallback_counts": {
+        "None": 5
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.144449972,
+      "v2_factor_counts": {
+        "1": 5
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 5
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.09015886689824892,
+      "v2_vs_native_pct_saved": -1.9535599856185026,
+      "v2_vs_v1_pct_saved": -2.0455631090375626,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "reductions",
+      "calls": 5000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 5,
+      "repeats": 3,
+      "native_seconds": 0.37656182033333335,
+      "native_factor_counts": {
+        "1": 5
+      },
+      "native_fallback_counts": {
+        "None": 5
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 0.38073961100000003,
+      "v1_factor_counts": {
+        "1": 5
+      },
+      "v1_fallback_counts": {
+        "None": 5
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 0.37203532,
+      "v2_factor_counts": {
+        "1": 2,
+        "2": 3
+      },
+      "v2_fallback_counts": {
+        "None": 5
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -1.1094567853343396,
+      "v2_vs_native_pct_saved": 1.2020603494338533,
+      "v2_vs_v1_pct_saved": 2.286153252386458,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "reductions",
+      "calls": 20000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 5,
+      "repeats": 3,
+      "native_seconds": 1.1381730146666666,
+      "native_factor_counts": {
+        "1": 5
+      },
+      "native_fallback_counts": {
+        "None": 5
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 1.1091202226666668,
+      "v1_factor_counts": {
+        "2": 2,
+        "1": 3
+      },
+      "v1_fallback_counts": {
+        "None": 5
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 1.0740698199999998,
+      "v2_factor_counts": {
+        "1": 2,
+        "2": 3
+      },
+      "v2_fallback_counts": {
+        "None": 5
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 2.552581340940374,
+      "v2_vs_native_pct_saved": 5.632113381763892,
+      "v2_vs_v1_pct_saved": 3.160198682735671,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "holdout",
+      "calls": 1000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 24,
+      "repeats": 3,
+      "native_seconds": 24.161554499555994,
+      "native_factor_counts": {
+        "1": 24
+      },
+      "native_fallback_counts": {
+        "None": 24
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 24.25391459315546,
+      "v1_factor_counts": {
+        "1": 24
+      },
+      "v1_fallback_counts": {
+        "None": 24
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 23.846079588602063,
+      "v2_factor_counts": {
+        "2": 6,
+        "1": 18
+      },
+      "v2_fallback_counts": {
+        "None": 8,
+        "insufficient_calls": 16
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.3822605602680218,
+      "v2_vs_native_pct_saved": 1.3056896275433272,
+      "v2_vs_v1_pct_saved": 1.6815223908988708,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "holdout",
+      "calls": 10000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 24,
+      "repeats": 3,
+      "native_seconds": 235.93419453700122,
+      "native_factor_counts": {
+        "1": 24
+      },
+      "native_fallback_counts": {
+        "None": 24
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 234.10502521049216,
+      "v1_factor_counts": {
+        "1": 24
+      },
+      "v1_fallback_counts": {
+        "None": 24
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 231.195692702483,
+      "v2_factor_counts": {
+        "2": 15,
+        "1": 9
+      },
+      "v2_fallback_counts": {
+        "None": 24
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.7752879272538871,
+      "v2_vs_native_pct_saved": 2.0083997759701933,
+      "v2_vs_v1_pct_saved": 1.2427467139559556,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "holdout",
+      "calls": 20000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 24,
+      "repeats": 3,
+      "native_seconds": 469.9700945390122,
+      "native_factor_counts": {
+        "1": 24
+      },
+      "native_fallback_counts": {
+        "None": 24
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 465.3004267752286,
+      "v1_factor_counts": {
+        "1": 24
+      },
+      "v1_fallback_counts": {
+        "None": 24
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 464.33452336676703,
+      "v2_factor_counts": {
+        "2": 15,
+        "1": 9
+      },
+      "v2_fallback_counts": {
+        "None": 24
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.9936095547449786,
+      "v2_vs_native_pct_saved": 1.1991339954881663,
+      "v2_vs_v1_pct_saved": 0.20758704546131046,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "scan_ports",
+      "calls": 1000,
+      "budget_ms": 125,
+      "method": "direct",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 2.408023763333333,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 2.4042888193333334,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 2.421672389333333,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "insufficient_calls": 3,
+        "None": 1
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": 0.15510411719648065,
+      "v2_vs_native_pct_saved": -0.5667978118748751,
+      "v2_vs_v1_pct_saved": -0.7230233680835418,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "cohort": "scan_ports",
+      "calls": 10000,
+      "budget_ms": 125,
+      "method": "projected",
+      "cases": 4,
+      "repeats": 3,
+      "native_seconds": 23.246990143863638,
+      "native_factor_counts": {
+        "1": 4
+      },
+      "native_fallback_counts": {
+        "None": 4
+      },
+      "native_budget_misses": 0,
+      "v1_seconds": 23.283949007108397,
+      "v1_factor_counts": {
+        "1": 4
+      },
+      "v1_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v1_budget_misses": 0,
+      "v2_seconds": 23.137565654893788,
+      "v2_factor_counts": {
+        "1": 4
+      },
+      "v2_fallback_counts": {
+        "None": 3,
+        "unsupported_features": 1
+      },
+      "v2_budget_misses": 0,
+      "v1_vs_native_pct_saved": -0.15898343405336135,
+      "v2_vs_native_pct_saved": 0.47070389883885344,
+      "v2_vs_v1_pct_saved": 0.6286878234010862,
+      "measurement_batch": "fill-in"
+    }
+  ],
+  "worker_metadata": [
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 0,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 0,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 0,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 1,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 1,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 1,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 2,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 2,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 2,
+      "measurement_batch": "original"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 0,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 0,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 0,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 1,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 1,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 1,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v2",
+      "repeat": 2,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "native",
+      "repeat": 2,
+      "measurement_batch": "fill-in"
+    },
+    {
+      "metadata": {
+        "machine": "arm64",
+        "platform": "macOS-15.7.4-arm64-arm-64bit-Mach-O",
+        "processor": "arm",
+        "jax": "0.12.0.1",
+        "jaxlib": "0.12.0.1",
+        "backend": "cpu"
+      },
+      "arm": "v1",
+      "repeat": 2,
+      "measurement_batch": "fill-in"
+    }
+  ]
+}

@@ -15,25 +15,62 @@ from benchmarks import phase4
 from jax_unroll.model import CostModel
 
 ARCHIVE = phase4.ROOT / "results/phase4"
+WARM_BLOCKS = 10
+WARM_CALLS_PER_BLOCK = 100
+
+
+def mean_warm_latency(kernels, inputs, rng):
+    blocks = phase4.paired_warm_blocks(
+        kernels, inputs, rng, block_count=WARM_BLOCKS, calls_per_block=WARM_CALLS_PER_BLOCK,
+    )
+    return blocks.mean(axis=0).tolist()
 
 
 def demo():
-    print(f"JAX {jax.__version__}, backend {jax.default_backend()}", flush=True)
-    phase4.demo()
+    jax.config.update("jax_enable_compilation_cache", False)
+    print("JAX LOOP UNROLLING DEMO")
+    print(f"JAX {jax.__version__}  |  {jax.default_backend().upper()} backend", flush=True)
+
+    print("\nLIVE BENCHMARKS")
+    print("Native JAX uses factor 1 in every row.")
+    print(f"Warm times average {WARM_BLOCKS * WARM_CALLS_PER_BLOCK:,} calls per version.\n")
+    format_row = "{:<26}  {:>6}   {:>7} {:>7}   {:>7} {:>7}   {:>7}".format
+
+    def print_timings(label, factor, first, warm):
+        native_first, demo_first = first
+        native_warm, demo_warm = warm
+        speedup = f"{native_warm / demo_warm:.3f}×"
+        print(format_row(label, factor, f"{native_first:.2f}", f"{demo_first:.2f}",
+                         f"{native_warm:.3f}", f"{demo_warm:.3f}", speedup))
+
+    heading = format_row("Workload", "Factor", "Native", "Demo", "Native", "Demo", "Speedup")
+    print(f"{'':37}{'First call (ms)':^15}   {'Warm call (µs)':^15}   {'Warm':>7}")
+    print(heading)
+    print("-" * len(heading))
+    for name, factor, first, warm in phase4.demo_reductions(measure_warm=mean_warm_latency):
+        rows, columns, segments = phase4.REDUCTIONS[name]
+        if segments:
+            label = f"Energy {rows:,}×{columns} ({segments} seg.)"
+        else:
+            label = f"Residual {rows:,}×{columns}"
+            if factor == 1:
+                label += " (fallback)"
+        print_timings(label, factor, first, warm)
 
     # Exercise the experimental tracing-time path on an integer carry.
     case = "debounced_counter"
-    build, samples = phase4.learned_case(case, np.random.default_rng(583))
+    rng = np.random.default_rng(583)
+    build, samples = phase4.learned_case(case, rng)
     inputs = jax.block_until_ready(jax.device_put(samples))
     engine = phase4.TimedEngine(CostModel.load(phase4.MODEL))
-    native = jax.jit(build())
-    learned = jax.jit(build(engine=engine, B=100, R=phase4.HORIZON))
-    phase4.check_outputs([native, learned], inputs, exact=True)
-    print(
-        f"Experimental {case}: factor {engine.decision.factor}, "
-        f"B=100 ms, R={phase4.HORIZON:,}, exact parity, "
-        f"trace-time decision {engine.decision_ms:.2f} ms"
-    )
+    budget_ms = 100
+    kernels = [jax.jit(build()), jax.jit(build(engine=engine, B=budget_ms, R=phase4.HORIZON))]
+    first = [phase4.first_call(kernel, inputs[0])[1] for kernel in kernels]
+    phase4.check_outputs(kernels, inputs, exact=True)
+    warm = mean_warm_latency(kernels, inputs, rng)
+    print_timings("Debounced counter", engine.decision.factor, first, warm)
+    print("\nAll outputs matched exactly. Each reduction version traced once.")
+    print("Counter startup includes selection. The model is loaded before timing.")
 
 
 def replay(results: Path):

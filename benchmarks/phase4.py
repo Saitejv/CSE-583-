@@ -157,12 +157,17 @@ def warm_latency(kernel, inputs, calls):
     return (perf_counter_ns() - start) / calls / 1e3
 
 
-def paired_warm(kernels, inputs, rng):
-    calls = int(np.clip(2500 / warm_latency(kernels[0], inputs, 16), 16, 256))
-    blocks = np.empty((15, len(kernels)))
+def paired_warm_blocks(kernels, inputs, rng, *, block_count, calls_per_block):
+    blocks = np.empty((block_count, len(kernels)))
     for block in blocks:
         for i in rng.permutation(len(kernels)):
-            block[i] = warm_latency(kernels[i], inputs, calls)
+            block[i] = warm_latency(kernels[i], inputs, calls_per_block)
+    return blocks
+
+
+def paired_warm(kernels, inputs, rng):
+    calls = int(np.clip(2500 / warm_latency(kernels[0], inputs, 16), 16, 256))
+    blocks = paired_warm_blocks(kernels, inputs, rng, block_count=15, calls_per_block=calls)
     return np.median(blocks, axis=0).tolist()
 
 
@@ -295,7 +300,7 @@ def analyze(rows):
     return dict(reductions=reductions, learned=learned, hlo=hlo)
 
 
-def demo():
+def demo_reductions(*, measure_warm=paired_warm):
     for name in REDUCTIONS:
         native, deployed, factor, samples = reduction_case(name, np.random.default_rng(583))
         inputs = jax.block_until_ready(jax.device_put(samples))
@@ -310,9 +315,14 @@ def demo():
             kernels.append(jax.jit(traced))
         first = [first_call(kernel, inputs[0])[1] for kernel in kernels]
         check_outputs(kernels, inputs, exact=True)
-        warm = paired_warm(kernels, inputs, np.random.default_rng(583))
+        warm = measure_warm(kernels, inputs, np.random.default_rng(583))
         if trace_count != [1, 1]:
             raise AssertionError(f"Repeated tracing for one signature: {trace_count}")
+        yield name, factor, first, warm
+
+
+def demo():
+    for name, factor, first, warm in demo_reductions():
         print(f"{name:24s} factor {factor}  native/deployed first {first[0]:6.2f}/{first[1]:6.2f} ms"
               f"  warm {warm[0]:5.2f}/{warm[1]:5.2f} µs  exact parity, one trace each")
 

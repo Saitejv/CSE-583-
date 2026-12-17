@@ -1,0 +1,766 @@
+{
+  "model": "cpu-recovery-v1-607aa4f6077e111b",
+  "model_artifact": "models/cost_cpu_recovery_v1.json",
+  "hardware_of_measurements": "Apple M2",
+  "method": "Archived first-use measurements, re-paired with the exact factor selected in the corresponding slide 9 setting. Columns sum forecasts and per-workload measurement medians over identical workloads. Separate model loading excluded. No new M2 timings collected.",
+  "groups": [
+    {
+      "cohort": "applications",
+      "group": "Broad apps",
+      "slide_9_calls": 1000,
+      "paired": 4,
+      "workloads": 4,
+      "forecast_ms": 62.289678698978236,
+      "measured_m2_ms": 130.83554,
+      "measured_over_forecast": 2.100436905964425,
+      "individual_underpredictions": 4,
+      "rows": [
+        {
+          "workload": "class_pixel_peaks",
+          "variant": "real",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 9.494880974708352,
+          "measured_m2_repeats_ms": [
+            29.868625,
+            33.04975,
+            29.797167
+          ],
+          "measured_m2_median_ms": 29.868625,
+          "source": "results/fori_application/application_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "neighborhood_contrast",
+          "variant": "real",
+          "trip_count": 81,
+          "factor": 1,
+          "forecast_ms": 31.03959739644847,
+          "measured_m2_repeats_ms": [
+            45.950791,
+            49.29075,
+            44.968666
+          ],
+          "measured_m2_median_ms": 45.950791,
+          "source": "results/fori_application/application_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "online_regression",
+          "variant": "real",
+          "trip_count": 442,
+          "factor": 1,
+          "forecast_ms": 12.165161166607595,
+          "measured_m2_repeats_ms": [
+            15.60625,
+            18.601167,
+            16.788041
+          ],
+          "measured_m2_median_ms": 16.788041,
+          "source": "results/fori_application/application_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "threshold_curves",
+          "variant": "real",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 9.590039161213816,
+          "measured_m2_repeats_ms": [
+            38.228083,
+            44.258333,
+            36.66575
+          ],
+          "measured_m2_median_ms": 38.228083,
+          "source": "results/fori_application/application_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        }
+      ]
+    },
+    {
+      "cohort": "transfer",
+      "group": "Targeted apps",
+      "slide_9_calls": 5000,
+      "paired": 4,
+      "workloads": 4,
+      "forecast_ms": 55.38562633509968,
+      "measured_m2_ms": 381.077125,
+      "measured_over_forecast": 6.880433610958354,
+      "individual_underpredictions": 4,
+      "rows": [
+        {
+          "workload": "recursive_least_squares",
+          "variant": "real",
+          "trip_count": 442,
+          "factor": 1,
+          "forecast_ms": 16.18490235531313,
+          "measured_m2_repeats_ms": [
+            31.327375,
+            30.914625,
+            31.326583
+          ],
+          "measured_m2_median_ms": 31.326583,
+          "source": "results/fori_application/transfer_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "signal_grid",
+          "variant": "real",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 11.301646206506954,
+          "measured_m2_repeats_ms": [
+            284.13825,
+            285.473459,
+            283.766709
+          ],
+          "measured_m2_median_ms": 284.13825,
+          "source": "results/fori_application/transfer_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "terrain_interpolation",
+          "variant": "real",
+          "trip_count": 512,
+          "factor": 1,
+          "forecast_ms": 10.820125559433004,
+          "measured_m2_repeats_ms": [
+            25.782041,
+            26.755875,
+            26.886375
+          ],
+          "measured_m2_median_ms": 26.755875,
+          "source": "results/fori_application/transfer_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "weighted_covariance",
+          "variant": "real",
+          "trip_count": 569,
+          "factor": 1,
+          "forecast_ms": 17.07895221384659,
+          "measured_m2_repeats_ms": [
+            38.856417,
+            39.666958,
+            38.663084
+          ],
+          "measured_m2_median_ms": 38.856417,
+          "source": "results/fori_application/transfer_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        }
+      ]
+    },
+    {
+      "cohort": "reductions",
+      "group": "Residual and energy",
+      "slide_9_calls": 10000,
+      "paired": 5,
+      "workloads": 5,
+      "forecast_ms": 51.620813753464,
+      "measured_m2_ms": 219.820708,
+      "measured_over_forecast": 4.258373551603475,
+      "individual_underpredictions": 5,
+      "rows": [
+        {
+          "workload": "energy_1024x1_16",
+          "variant": "original",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 8.731122928777207,
+          "measured_m2_repeats_ms": [
+            47.540667,
+            47.366458,
+            47.969458,
+            48.093125,
+            47.991042,
+            48.327417,
+            47.98925
+          ],
+          "measured_m2_median_ms": 47.98925,
+          "source": "results/phase4/runs.json",
+          "protocol": "Native factor-1 M2 full caller, same input shape; forecast from matching v1 selector replay."
+        },
+        {
+          "workload": "energy_256x1_4",
+          "variant": "original",
+          "trip_count": 256,
+          "factor": 1,
+          "forecast_ms": 8.070738763340103,
+          "measured_m2_repeats_ms": [
+            48.685125,
+            47.733541,
+            46.595583,
+            46.993417,
+            48.134166,
+            47.149334,
+            48.465375
+          ],
+          "measured_m2_median_ms": 47.733541,
+          "source": "results/phase4/runs.json",
+          "protocol": "Native factor-1 M2 full caller, same input shape; forecast from matching v1 selector replay."
+        },
+        {
+          "workload": "residual_1024x8",
+          "variant": "original",
+          "trip_count": 1023,
+          "factor": 1,
+          "forecast_ms": 10.889972122104354,
+          "measured_m2_repeats_ms": [
+            40.825375,
+            41.817334,
+            41.769833,
+            41.475417,
+            41.270459,
+            45.1735,
+            40.8505
+          ],
+          "measured_m2_median_ms": 41.475417,
+          "source": "results/phase4/runs.json",
+          "protocol": "Native factor-1 M2 full caller, same input shape; forecast from matching v1 selector replay."
+        },
+        {
+          "workload": "residual_128x8",
+          "variant": "original",
+          "trip_count": 127,
+          "factor": 1,
+          "forecast_ms": 12.517942940785431,
+          "measured_m2_repeats_ms": [
+            40.824875,
+            40.168625,
+            41.338834,
+            41.341458,
+            40.581958,
+            40.551208,
+            42.029375
+          ],
+          "measured_m2_median_ms": 40.824875,
+          "source": "results/phase4/runs.json",
+          "protocol": "Native factor-1 M2 full caller, same input shape; forecast from matching v1 selector replay."
+        },
+        {
+          "workload": "residual_513x8_native",
+          "variant": "original",
+          "trip_count": 512,
+          "factor": 1,
+          "forecast_ms": 11.411036998456902,
+          "measured_m2_repeats_ms": [
+            44.003125,
+            43.206291,
+            42.220791,
+            41.400917,
+            41.361791,
+            40.94275,
+            41.797625
+          ],
+          "measured_m2_median_ms": 41.797625,
+          "source": "results/phase4/runs.json",
+          "protocol": "Native factor-1 M2 full caller, same input shape; forecast from matching v1 selector replay."
+        }
+      ]
+    },
+    {
+      "cohort": "holdout",
+      "group": "Held-out",
+      "slide_9_calls": 5000,
+      "paired": 24,
+      "workloads": 24,
+      "forecast_ms": 494.7374208663368,
+      "measured_m2_ms": 1071.552916,
+      "measured_over_forecast": 2.1659022964618266,
+      "individual_underpredictions": 23,
+      "rows": [
+        {
+          "workload": "adaptive_unmixing",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 59.09796584143026,
+          "measured_m2_repeats_ms": [
+            54.468834,
+            51.17875,
+            57.350959
+          ],
+          "measured_m2_median_ms": 54.468834,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "adaptive_unmixing",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 59.251811671046376,
+          "measured_m2_repeats_ms": [
+            61.018083,
+            60.621875,
+            60.804458
+          ],
+          "measured_m2_median_ms": 60.804458,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "adaptive_unmixing",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 47.731488854546704,
+          "measured_m2_repeats_ms": [
+            64.012625,
+            63.302917,
+            67.2415
+          ],
+          "measured_m2_median_ms": 64.012625,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "adaptive_unmixing",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 47.85574508565527,
+          "measured_m2_repeats_ms": [
+            66.972375,
+            77.065667,
+            74.883875
+          ],
+          "measured_m2_median_ms": 74.883875,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "bitplane_motion",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 18.179162294500692,
+          "measured_m2_repeats_ms": [
+            20.456375,
+            21.684458,
+            21.326708
+          ],
+          "measured_m2_median_ms": 21.326708,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "bitplane_motion",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 16.577242834380915,
+          "measured_m2_repeats_ms": [
+            20.835584,
+            21.494416,
+            22.795667
+          ],
+          "measured_m2_median_ms": 21.494416,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "bitplane_motion",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 15.947765457821223,
+          "measured_m2_repeats_ms": [
+            16.045542,
+            16.279792,
+            16.734666
+          ],
+          "measured_m2_median_ms": 16.279792,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "bitplane_motion",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 14.544557057892806,
+          "measured_m2_repeats_ms": [
+            16.295125,
+            17.241459,
+            16.081459
+          ],
+          "measured_m2_median_ms": 16.295125,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "flood_duration",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 20.02672796007757,
+          "measured_m2_repeats_ms": [
+            59.788209,
+            60.581708,
+            63.047834
+          ],
+          "measured_m2_median_ms": 60.581708,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "flood_duration",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 18.5612204866514,
+          "measured_m2_repeats_ms": [
+            60.305375,
+            60.1185,
+            63.020042
+          ],
+          "measured_m2_median_ms": 60.305375,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "flood_duration",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 16.55103194087733,
+          "measured_m2_repeats_ms": [
+            32.668584,
+            32.469167,
+            33.949583
+          ],
+          "measured_m2_median_ms": 32.668584,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "flood_duration",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 15.22056506642691,
+          "measured_m2_repeats_ms": [
+            34.014875,
+            34.367791,
+            35.332167
+          ],
+          "measured_m2_median_ms": 34.367791,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "inventory_lost_sales",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 15.578772169117377,
+          "measured_m2_repeats_ms": [
+            52.519167,
+            56.324042,
+            56.782916
+          ],
+          "measured_m2_median_ms": 56.324042,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "inventory_lost_sales",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 14.19036117912863,
+          "measured_m2_repeats_ms": [
+            53.093,
+            54.572459,
+            57.483625
+          ],
+          "measured_m2_median_ms": 54.572459,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "inventory_lost_sales",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 14.100549555819537,
+          "measured_m2_repeats_ms": [
+            106.457834,
+            128.096959,
+            112.920125
+          ],
+          "measured_m2_median_ms": 112.920125,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "inventory_lost_sales",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 12.844006507698717,
+          "measured_m2_repeats_ms": [
+            106.671167,
+            107.204042,
+            113.886916
+          ],
+          "measured_m2_median_ms": 107.204042,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "queue_workload",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 11.21980596103402,
+          "measured_m2_repeats_ms": [
+            18.746125,
+            18.142542,
+            19.408416
+          ],
+          "measured_m2_median_ms": 18.746125,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "queue_workload",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 10.215105427690062,
+          "measured_m2_repeats_ms": [
+            17.512667,
+            17.638209,
+            18.501459
+          ],
+          "measured_m2_median_ms": 17.638209,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "queue_workload",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 10.779617599102302,
+          "measured_m2_repeats_ms": [
+            12.758041,
+            12.366375,
+            12.795875
+          ],
+          "measured_m2_median_ms": 12.758041,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "queue_workload",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 9.816981256929036,
+          "measured_m2_repeats_ms": [
+            12.724416,
+            13.925125,
+            12.630959
+          ],
+          "measured_m2_median_ms": 12.724416,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "warranty_ladder",
+          "variant": "large",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 13.480693589397816,
+          "measured_m2_repeats_ms": [
+            56.89775,
+            57.144666,
+            61.580042
+          ],
+          "measured_m2_median_ms": 57.144666,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "warranty_ladder",
+          "variant": "large",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 12.560264326287022,
+          "measured_m2_repeats_ms": [
+            58.102125,
+            64.810459,
+            59.924417
+          ],
+          "measured_m2_median_ms": 59.924417,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "warranty_ladder",
+          "variant": "small",
+          "trip_count": 255,
+          "factor": 1,
+          "forecast_ms": 10.629238369448368,
+          "measured_m2_repeats_ms": [
+            20.644875,
+            22.611792,
+            21.728416
+          ],
+          "measured_m2_median_ms": 21.728416,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "warranty_ladder",
+          "variant": "small",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 9.776740373376429,
+          "measured_m2_repeats_ms": [
+            22.378667,
+            20.25475,
+            22.533917
+          ],
+          "measured_m2_median_ms": 22.378667,
+          "source": "results/fori_agent_cases/eval_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        }
+      ]
+    },
+    {
+      "cohort": "scan_ports",
+      "group": "Scan-derived",
+      "slide_9_calls": 5000,
+      "paired": 3,
+      "workloads": 4,
+      "forecast_ms": 95.23777382794654,
+      "measured_m2_ms": 106.435124,
+      "measured_over_forecast": 1.117572573591254,
+      "individual_underpredictions": 1,
+      "rows": [
+        {
+          "workload": "elementwise",
+          "variant": "source",
+          "trip_count": 128,
+          "factor": 1,
+          "forecast_ms": 22.933869691004503,
+          "measured_m2_repeats_ms": [
+            11.346458,
+            11.453917,
+            10.442833
+          ],
+          "measured_m2_median_ms": 11.346458,
+          "source": "results/fori_application/scan_ports_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "matrix",
+          "variant": "source",
+          "trip_count": 64,
+          "factor": 1,
+          "forecast_ms": 42.38445962279993,
+          "measured_m2_repeats_ms": [
+            75.578208,
+            75.351,
+            77.816875
+          ],
+          "measured_m2_median_ms": 75.578208,
+          "source": "results/fori_application/scan_ports_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "reduction",
+          "variant": "source",
+          "trip_count": 128,
+          "factor": 1,
+          "forecast_ms": 29.919444514142107,
+          "measured_m2_repeats_ms": [
+            18.206,
+            20.097375,
+            19.510458
+          ],
+          "measured_m2_median_ms": 19.510458,
+          "source": "results/fori_application/scan_ports_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        },
+        {
+          "workload": "scalar",
+          "variant": "source",
+          "trip_count": 8192,
+          "factor": 1,
+          "forecast_ms": null,
+          "measured_m2_repeats_ms": [
+            9.361875,
+            11.042417,
+            9.475833
+          ],
+          "measured_m2_median_ms": 9.475833,
+          "source": "results/fori_application/scan_ports_runs.json",
+          "protocol": "Fixed-factor M2 sweep; no engine setup or selection timed."
+        }
+      ]
+    },
+    {
+      "cohort": "new_loops",
+      "group": "New loops",
+      "slide_9_calls": 100000,
+      "paired": 3,
+      "workloads": 3,
+      "forecast_ms": 52.326894609160334,
+      "measured_m2_ms": 100.454,
+      "measured_over_forecast": 1.9197393759043087,
+      "individual_underpredictions": 3,
+      "rows": [
+        {
+          "workload": "clipped_ema",
+          "variant": "original",
+          "trip_count": 1024,
+          "factor": 1,
+          "forecast_ms": 14.911217191633998,
+          "measured_m2_repeats_ms": [
+            35.29025,
+            34.491542,
+            35.502625
+          ],
+          "measured_m2_median_ms": 35.29025,
+          "source": "results/phase4/runs.json",
+          "protocol": "M2 engine v1 wrapper first call, including the decision. Separate model load excluded."
+        },
+        {
+          "workload": "debounced_counter",
+          "variant": "original",
+          "trip_count": 257,
+          "factor": 2,
+          "forecast_ms": 24.626310762375496,
+          "measured_m2_repeats_ms": [
+            38.441625,
+            36.975959,
+            37.052375
+          ],
+          "measured_m2_median_ms": 37.052375,
+          "source": "results/phase4/runs.json",
+          "protocol": "M2 engine v1 wrapper first call, including the decision. Separate model load excluded."
+        },
+        {
+          "workload": "weighted_blend",
+          "variant": "original",
+          "trip_count": 511,
+          "factor": 1,
+          "forecast_ms": 12.78936665515084,
+          "measured_m2_repeats_ms": [
+            29.513625,
+            27.460792,
+            28.111375
+          ],
+          "measured_m2_median_ms": 28.111375,
+          "source": "results/phase4/runs.json",
+          "protocol": "M2 engine v1 wrapper first call, including the decision. Separate model load excluded."
+        }
+      ]
+    }
+  ]
+}

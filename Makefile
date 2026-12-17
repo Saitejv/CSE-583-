@@ -130,7 +130,7 @@ phase4-evaluate:
 
 .PHONY: phase5-demo phase5-replay
 phase5-demo:
-	JAX_PLATFORMS=cpu $(PYTHON) -m benchmarks.phase5 demo
+	@JAX_PLATFORMS=cpu $(PYTHON) -m benchmarks.phase5 demo
 
 phase5-replay:
 	$(PYTHON) -m benchmarks.phase5 replay
